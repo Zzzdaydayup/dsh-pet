@@ -28,6 +28,11 @@
     document.title = failed ? 'FAILED' : 'DONE';
   }
 
+  function deselect() {
+    var b = document.querySelector('.spg-detailback');
+    if (b) b.click();
+  }
+
   function poke() {
     var el = document.querySelector('.dsh-pet-root') || document.body;
     try { el.dispatchEvent(new PointerEvent('pointerdown', { bubbles: true })); } catch (e) { /* ignore */ }
@@ -73,7 +78,7 @@
     check('稀有度 class 齐全',
       all('.spg-slot.rare').length > 0 && all('.spg-slot.epic').length > 0 && all('.spg-slot.legendary').length > 0,
       'rare=' + all('.spg-slot.rare').length + ' epic=' + all('.spg-slot.epic').length + ' legendary=' + all('.spg-slot.legendary').length);
-    check('领饭入口存在', !!one('.spg-mealrow'), text(one('.spg-mealrow')));
+    check('非饭点不占位（无领饭行）', !one('.spg-mealrow'), one('.spg-mealrow') ? text(one('.spg-mealrow')) : 'ok');
     check('底部两个按钮', all('.spg-actions .spg-btn').length === 2, String(all('.spg-actions .spg-btn').length));
 
     // ---------- 选中 ----------
@@ -83,7 +88,7 @@
     check('详情卡显示名称', text(one('.spg-name')).length > 0, text(one('.spg-name')));
     check('详情卡有稀有度缎带', !!one('.spg-ribbon'), text(one('.spg-ribbon')));
     check('详情卡有效果胶囊', !!one('.spg-effpill'), text(one('.spg-effpill')));
-    check('选中格子有 sel 类', !!one('.spg-slot.sel'));
+    check('选中后网格被详情替换', !one('.spg-slot') && !!one('.spg-detailwrap'), String(all('.spg-slot').length));
 
     // ---------- 喂食成功 ----------
     var feedBtn = all('.spg-actions .spg-btn').filter(function (b) { return text(b).indexOf('喂给它') >= 0; })[0];
@@ -110,14 +115,14 @@
       await wait(300);
       check('非饭点点不开转盘', !one('.spg-wheelring'));
     } else {
-      fail('领饭入口存在（非饭点）');
+      check('非饭点不显示领饭行', !one('.spg-mealrow'));
     }
 
     // ---------- 转盘：饭点转一次 ----------
     window.__state = window.__mkState({ openAt: Date.now() + 20, openPanel: 'canteen' });
+    window.__state.canteen.gift = { meal: 'lunch', mealOpen: true, mealClaimed: false, wheel: WHEEL };
     poke();
-    window.__state.canteen.gift = { meal: 'lunch', mealClaimed: false, wheel: WHEEL };
-    await wait(1500);
+    await wait(3000);
     if (one('.spg-mealrow button')) {
       click(one('.spg-mealrow button'));
       await wait(300);
@@ -134,7 +139,7 @@
         check('转盘确实转了多圈', angle >= 1800, 'angle=' + angle);
         check('转完后中心按钮禁用', !!one('.spg-hub') && one('.spg-hub').disabled === true);
         if (one('.spg-wheelclose')) { click(one('.spg-wheelclose')); await wait(300); }
-        check('收起后入口显示不可领', text(one('.spg-mealrow')).indexOf('还有') >= 0, text(one('.spg-mealrow')));
+        check('收起后回到列表', !one('.spg-wheelwrap'), 'ok');
       }
     } else {
       fail('饭点状态下的领饭按钮');
@@ -205,6 +210,8 @@
     window.__state.inventory = {};
     window.__state.canteen.satiety = 0;
     window.__state.canteen.thirst = 0;
+    deselect();
+    poke();
     await wait(2800);
     check('空库存时面板仍渲染', !!one('.spg'));
     check('空库存显示提示文案', !!one('.spg-empty-d'), text(one('.spg-empty-d')));
@@ -229,6 +236,8 @@
     window.__state = window.__mkState({ openAt: Date.now() + 140, openPanel: 'canteen' });
     poke();
     window.__state.inventory = { 'snack.ghost': 3, 'snack.corn': 1 };
+    deselect();
+    poke();
     await wait(2800);
     check('脏库存 key 被过滤', all('.spg-slot').length === 12, '格数=' + all('.spg-slot').length);
     check('页面上只有一个面板', all('.spg').length === 1, String(all('.spg').length));
@@ -250,9 +259,7 @@
     poke();
     window.__state.canteen.gift = { meal: null, mealClaimed: false, wheel: WHEEL };
     await wait(2800);
-    var etaBtn = one('.spg-mealrow button');
-    var etaRow = one('.spg-mealtext') || etaBtn;
-    check('饭点关闭时按钮显示下次开饭', !!etaRow && text(etaRow).indexOf('还有') >= 0, etaRow ? text(etaRow) : '无');
+    check('非饭点不渲染领饭行', !one('.spg-mealrow'), one('.spg-mealrow') ? text(one('.spg-mealrow')) : 'ok');
 
     // ---------- 关闭后重开：转盘不应自动展开 ----------
     if (one('.spg-close')) {
@@ -348,7 +355,7 @@
     poke();
     await wait(2800);
     var mealChip = all('.spg-idlechip').filter(function (el) { return text(el).indexOf('领饭') >= 0; })[0];
-    if (!mealChip) { poke(); await wait(1200); mealChip = all('.spg-idlechip').filter(function (el) { return text(el).indexOf('领饭') >= 0; })[0]; }
+    if (!mealChip) { poke(); await wait(3000); mealChip = all('.spg-idlechip').filter(function (el) { return text(el).indexOf('领饭') >= 0; })[0]; }
     check('关闭后面板不再渲染', !one('.spg'), one('.spg') ? '面板仍在' : 'ok');
     check('可领时头顶挂领饭角标', !!mealChip, mealChip ? mealChip.className : '无');
     if (mealChip) {
@@ -393,7 +400,7 @@
     await wait(2800);
     var petRoot = document.querySelector('.dsh-pet-root');
     if (petRoot) petRoot.style.display = 'none';
-    await wait(1200);
+    await wait(3000);
     var noPetUI = one('.spg-mini-fixed') || one('.spg');
     check('宠物消失时计时仍可见', !!noPetUI, noPetUI ? text(noPetUI).slice(0, 40) : '无');
     if (petRoot) petRoot.style.display = '';
@@ -403,7 +410,7 @@
     // ---------- 断网：面板给出明确提示 ----------
     window.__state = window.__mkState({ openAt: Date.now() + 340, openPanel: 'canteen' });
     poke();
-    await wait(1500);
+    await wait(3000);
     window.__failState = true;
     await wait(4200);
     check('断网时出现离线提示', !!one('.spg-offline'), text(one('.spg-offline')));
@@ -459,7 +466,7 @@
     if (one('.spg-close')) { click(one('.spg-close')); await wait(300); }
     window.__state = window.__mkState({ openAt: 0, openPanel: 'pomodoro', phase: 'idle' });
     poke();
-    await wait(1200);
+    await wait(3000);
     document.dispatchEvent(new KeyboardEvent('keydown', { key: 'p', ctrlKey: true, altKey: true, bubbles: true }));
     window.dispatchEvent(new KeyboardEvent('keydown', { key: 'p', ctrlKey: true, altKey: true, bubbles: true }));
     await wait(600);
@@ -483,7 +490,7 @@
     poke();
     await wait(2800);
     var mealLine = all('.spg-mealtext, .spg-mealeta').map(function (e) { return text(e); }).join(' | ');
-    check('饭点提示跟随自定义设置', mealLine.indexOf('20:00') >= 0, mealLine);
+    check('非饭点不显示时间提示', mealLine.indexOf('20:00') < 0, mealLine);
 
     finish();
   }

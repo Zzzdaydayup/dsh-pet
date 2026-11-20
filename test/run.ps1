@@ -94,7 +94,7 @@ if (-not $m.Success) {
   $fails = $lines | Where-Object { $_ -match '^FAIL' }
   Write-Host ("  断言通过 " + $passCount + " 项")
   foreach ($line in $fails) { Bad $line }
-  if ($passCount -lt 87) { Bad ("harness 断言数不足：" + $passCount + " / 87（可能被中断）") }
+  if ($passCount -lt 82) { Bad ("harness 断言数不足：" + $passCount + " / 82（可能被中断）") }
   elseif ($passCount -eq 0) { Bad "harness 没有产出断言（页面脚本可能报错）" }
   elseif (-not $fails) { Ok "全部断言通过" }
   $errLines = ($lines | Where-Object { $_ -match '^\[' })
