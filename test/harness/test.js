@@ -454,6 +454,27 @@
     await wait(400);
     check('Esc 能关闭面板', !one('.spg'));
 
+
+    // ---------- 键盘入口 / 焦点 / 语义 ----------
+    if (one('.spg-close')) { click(one('.spg-close')); await wait(300); }
+    window.__state = window.__mkState({ openAt: 0, openPanel: 'pomodoro', phase: 'idle' });
+    poke();
+    await wait(1200);
+    document.dispatchEvent(new KeyboardEvent('keydown', { key: 'p', ctrlKey: true, altKey: true, bubbles: true }));
+    window.dispatchEvent(new KeyboardEvent('keydown', { key: 'p', ctrlKey: true, altKey: true, bubbles: true }));
+    await wait(600);
+    check('Ctrl+Alt+P 能打开面板', !!one('.spg'));
+    var actEl = document.activeElement;
+    check('打开后焦点在面板内', !!actEl && !!actEl.closest && !!actEl.closest('.spg'), actEl ? (actEl.className || actEl.tagName) : '无');
+    // 状态条 / 小字号要看食堂面板
+    window.__state = window.__mkState({ openAt: Date.now() + 600, openPanel: 'canteen', phase: 'idle' });
+    poke();
+    await wait(2800);
+    check('状态条有 progressbar 语义', all('.spg-track[role="progressbar"]').length >= 2, String(all('.spg-track[role="progressbar"]').length));
+    var tinyEl = one('.spg-eta');
+    var fs2 = tinyEl ? parseFloat(getComputedStyle(tinyEl).fontSize) : 0;
+    check('最小字号不低于 10px', fs2 >= 10, String(fs2));
+
     finish();
   }
 
