@@ -380,6 +380,31 @@
     await wait(1600);
     check('恢复后离线提示消失', !one('.spg-offline'));
 
+
+    // ---------- 数据可视化：趋势条 / 断签文案 ----------
+    window.__state = window.__mkState({ openAt: Date.now() + 360, openPanel: 'pomodoro', phase: 'idle' });
+    window.__state.dayStats7 = [
+      { d: '2026-11-14', n: 3 }, { d: '2026-11-15', n: 0 }, { d: '2026-11-16', n: 5 },
+      { d: '2026-11-17', n: 2 }, { d: '2026-11-18', n: 4 }, { d: '2026-11-19', n: 1 },
+      { d: '2026-11-20', n: 2 },
+    ];
+    window.__state.streakDays = 0;
+    window.__state.streakLast = 5;
+    window.__state.streakRange = { from: '11/13', to: '11/17' };
+    await wait(2800);
+    check('7 天趋势条渲染', all('.spg-spark-bar').length === 7, '柱数=' + all('.spg-spark-bar').length);
+    check('趋势条最后一天标记为今天', all('.spg-spark-bar').some(function (b) { return b.className.indexOf('today') >= 0; }));
+    var footAll = all('.spg-foot').map(function (e) { return text(e); }).join(' | ');
+    check('断签后显示上次连续天数', footAll.indexOf('上次连续 5 天') >= 0, footAll);
+    check('断签区间一起显示', footAll.indexOf('11/13') >= 0, footAll);
+
+    // 全 0 时不应该画趋势条
+    window.__state = window.__mkState({ openAt: Date.now() + 380, openPanel: 'pomodoro', phase: 'idle' });
+    window.__state.dayStats7 = [{ d: '2026-11-20', n: 0 }];
+    window.__state.streakDays = 0;
+    await wait(2800);
+    check('全 0 时不画趋势条', !one('.spg-spark'));
+
     finish();
   }
 

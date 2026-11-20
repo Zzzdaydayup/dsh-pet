@@ -67,6 +67,8 @@
     window.__state.canteen.satiety = 72;
     window.__state.canteen.thirst = 44;
     window.__state.rewardHistory = [{ key: 'snack.corn', at: Date.now() - 120000 }, { key: 'drink.luckin', at: Date.now() - 60000 }];
+    window.__state.dayStats7 = [{d:'2026-11-14',n:3},{d:'2026-11-15',n:0},{d:'2026-11-16',n:5},{d:'2026-11-17',n:2},{d:'2026-11-18',n:4},{d:'2026-11-19',n:6},{d:'2026-11-20',n:2}];
+    window.__state.streakDays = 4;
     window.__state.roundsToday = 3; window.__state.roundsTotal = 11; window.__state.focusTotalSec = 9900;
     window.__state.pity = 4; window.__state.breakLong = false;
     window.__state.lastSupervise = { text: '还剩 12 分钟', m: 12, at: Date.now() - 60000 };
@@ -86,6 +88,9 @@
     window.__state.breakLong = true;
     window.__state.lastReward = { type: 'item', key: 'snack.jianbing', item: CATALOG['snack.jianbing'], at: Date.now() - 20000 };
   }
+  // 无条件注入趋势数据（任何 theme 都要能看到柱状图）
+  window.__state.dayStats7 = [{d:'2026-11-14',n:3},{d:'2026-11-15',n:0},{d:'2026-11-16',n:5},{d:'2026-11-17',n:2},{d:'2026-11-18',n:4},{d:'2026-11-19',n:6},{d:'2026-11-20',n:2}];
+  window.__state.streakDays = 4;
   window.__state.openPanel = which;
   window.__state.canteen.gift.meal = q.get('meal') === '1' ? 'lunch' : null;
 
