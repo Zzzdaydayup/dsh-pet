@@ -156,7 +156,7 @@ try {
   $s1 = PostJson 'start' @{ focusSec = 60 }
   if ($s1.phase -eq 'focus') { Ok "start 进入 focus" } else { Bad ("start → " + $s1.phase) }
 
-  Start-Sleep -Milliseconds 600
+  Start-Sleep -Milliseconds 1200
   $s2 = PostJson 'start' @{ focusSec = 60 }
   if ($s2.ok -eq $false -and $s2.reason -eq 'busy') { Ok "重复 start 被拒绝" } else { Bad "重复 start 未拒绝" }
 
