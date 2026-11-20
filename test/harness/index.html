@@ -1,0 +1,113 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+<meta charset="utf-8">
+<title>harness</title>
+<style>
+  html, body { margin: 0; height: 100%; background: #2b2118; font-family: "Microsoft YaHei UI", sans-serif; }
+  /* 假的宠物根节点：客户端会读它的 getBoundingClientRect */
+  .dsh-pet-root { position: fixed; left: 620px; top: 420px; width: 120px; height: 120px; background: #4a3a2c; }
+  .dsh-pet-video { width: 120px; height: 120px; }
+  .dsh-pet-hit { position: absolute; inset: 0; }
+  #results { position: fixed; left: 8px; top: 8px; right: 8px; max-height: 40vh; overflow: auto;
+    margin: 0; padding: 10px; background: #fff; color: #111; font: 11px/1.5 Consolas, monospace; white-space: pre-wrap; z-index: 999999; }
+</style>
+</head>
+<body>
+<div class="dsh-pet-root"><video class="dsh-pet-video"></video><div class="dsh-pet-hit"></div></div>
+<div id="mount"></div>
+<pre id="results">running…</pre>
+
+<script src="react.js"></script>
+<script src="react-dom.js"></script>
+<script>
+  const _cerr = console.error.bind(console);
+  console.error = (...a) => { window.__errors.push('[console] ' + a.map((x) => (x && x.stack) ? x.stack : String(x)).join(' ')); _cerr(...a); };
+  const _cwarn = console.warn.bind(console);
+  console.warn = (...a) => { window.__errors.push('[warn] ' + a.map(String).join(' ')); _cwarn(...a); };
+  window.__calls = [];
+  window.__errors = [];
+  window.addEventListener('error', (e) => window.__errors.push('[error] ' + String(e.message || e.error)));
+  window.addEventListener('unhandledrejection', (e) => window.__errors.push('[reject] ' + String(e.reason)));
+
+  const CATALOG = {
+    'snack.corn':        { kind: 'snack', name: '水果玉米', rarity: 'rare',      emoji: '🌽', rarityLabel: '稀有', value: 30 },
+    'snack.jianbing':    { kind: 'snack', name: '酱香饼',   rarity: 'epic',      emoji: '🥞', rarityLabel: '史诗', value: 38 },
+    'snack.noodle':      { kind: 'snack', name: '方便面',   rarity: 'common',    emoji: '🍜', rarityLabel: '普通', value: 22 },
+    'snack.chips':       { kind: 'snack', name: '薯片',     rarity: 'rare',      emoji: '🍟', rarityLabel: '稀有', value: 30 },
+    'snack.rice':        { kind: 'snack', name: '油饭',     rarity: 'legendary', emoji: '🍚', rarityLabel: '传说', value: 48 },
+    'snack.chicken':     { kind: 'snack', name: '椒麻鸡',   rarity: 'legendary', emoji: '🍗', rarityLabel: '传说', value: 48 },
+    'snack.hotpot':      { kind: 'snack', name: '火锅',     rarity: 'legendary', emoji: '🍲', rarityLabel: '传说', value: 48 },
+    'drink.water':       { kind: 'drink', name: '矿泉水',   rarity: 'common',    emoji: '💧', rarityLabel: '普通', value: 22 },
+    'drink.tea':         { kind: 'drink', name: '东方树叶', rarity: 'epic',      emoji: '🍵', rarityLabel: '史诗', value: 38 },
+    'drink.mangopomelo': { kind: 'drink', name: '杨枝甘露', rarity: 'rare',      emoji: '🥭', rarityLabel: '稀有', value: 30 },
+    'drink.chagee':      { kind: 'drink', name: '霸王茶姬', rarity: 'epic',      emoji: '🧋', rarityLabel: '史诗', value: 38 },
+    'drink.luckin':      { kind: 'drink', name: '瑞幸',     rarity: 'common',    emoji: '☕', rarityLabel: '普通', value: 22 },
+  };
+  const WHEEL = ['snack.corn','snack.noodle','drink.water','snack.chips','drink.mangopomelo','snack.jianbing','drink.tea','snack.hotpot'];
+
+  window.__mkState = (over) => Object.assign({
+    ok: true, phase: 'idle', endsAt: 0, remainMs: 0, totalMs: 1500000,
+    roundsToday: 2, focusTotalSec: 3000, focusSec: 1500,
+    settings: { focusSec: 1500, shortBreakSec: 300, longBreakSec: 900, longEvery: 4, lockPet: true },
+    inventory: Object.fromEntries(Object.keys(CATALOG).map((k, i) => [k, (i % 3) + 1])),
+    openAt: 0, openPanel: 'pomodoro',
+    canteen: {
+      satiety: 72, thirst: 48, lastDecayAt: Date.now(),
+      decayMin: { satiety: 15, thirst: 15 }, begBelow: 35, fullGuard: 95, hungerShift: 0,
+      gift: { meal: null, mealClaimed: false, wheel: WHEEL },
+    },
+    selftestAt: 0, lastPos: { x: 0.6, y: 0.5, at: Date.now() },
+    selftest: null, debug: { lock: null, lastPostAt: 0, lastAnim: null },
+    petId: 'p1', lastClick: null, catalog: CATALOG,
+  }, over || {});
+
+  window.__state = window.__mkState();
+  const resp = (obj) => Promise.resolve({ ok: true, json: () => Promise.resolve(obj) });
+
+  window.fetch = (url, opts) => {
+    const method = (opts && opts.method) || 'GET';
+    let body = null;
+    try { body = opts && opts.body ? JSON.parse(opts.body) : null; } catch { body = opts && opts.body; }
+    window.__calls.push({ url: String(url), method, body });
+
+    if (String(url).endsWith('/state')) {
+      if (window.__failState) return Promise.reject(new Error('offline'));
+      return resp(window.__state);
+    }
+
+    if (String(url).endsWith('/feed')) {
+      if (window.__failFeed) {
+        return resp(Object.assign(window.__mkState({ openAt: window.__state.openAt }), { ok: false, reason: 'too-full' }));
+      }
+      const key = body && body.key;
+      const st = window.__mkState({ openAt: 0 });
+      if (key && st.inventory[key]) st.inventory[key] -= 1;
+      window.__state = st;
+      return resp(Object.assign({ ok: true }, st));
+    }
+    if (String(url).endsWith('/meal')) {
+      const st = window.__mkState({ openAt: window.__state.openAt });
+      st.canteen.gift = { meal: 'lunch', mealClaimed: true, wheel: WHEEL };
+      st.canteen.satiety = 90;
+      st.inventory['drink.tea'] = (st.inventory['drink.tea'] || 0) + 1;
+      window.__state = st;
+      return resp(Object.assign({ ok: true, index: 5, got: { key: 'snack.jianbing', item: CATALOG['snack.jianbing'] } }, st));
+    }
+    if (String(url).endsWith('/exchange')) {
+      const st = window.__mkState({ openAt: window.__state.openAt });
+      st.inventory['snack.jianbing'] = (st.inventory['snack.jianbing'] || 0) + 1;
+      window.__state = st;
+      return resp(Object.assign({ ok: true, got: { key: 'snack.jianbing', item: CATALOG['snack.jianbing'] } }, st));
+    }
+    if (String(url).endsWith('/start')) return resp(Object.assign({ ok: true }, window.__mkState({ phase: 'focus' })));
+    return resp({ ok: true });
+  };
+
+  window.__ModuleLoader__ = { load: ({ id, factory }) => { window.__factory = factory; } };
+</script>
+
+<script src="client.js"></script>
+<script src="test.js"></script>
+</body>
+</html>

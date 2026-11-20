@@ -1,0 +1,5 @@
+# 统一换行：文本用 LF，图片保持二进制
+* text=auto eol=lf
+*.png binary
+*.webm binary
+*.jpg binary

@@ -1,0 +1,10 @@
+# ============================================================================
+# dsh-pet-games 的 bundle patch —— 把游戏插件挂进 DSH 配置树
+# ============================================================================
+# id 必须与包名一致且全局唯一；name 解析到包入口 lib/index.js（宿主半侧）。
+# 因为 package.json 声明了 dsh.client，DSH 模块系统会同时把它当浏览器插件，
+# 提供 /plugins/dsh-pet-games/client.js 给页面。
+
+- insert:
+    - id: dsh-pet-games
+      name: 'dsh-pet-games'

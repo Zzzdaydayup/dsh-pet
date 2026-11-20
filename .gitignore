@@ -1,0 +1,14 @@
+# 依赖与临时产物
+node_modules/
+*.bak
+*.tmp
+*.tmp2
+*.corrupt-*
+
+# 测试产物（run.ps1 每次生成）
+test/harness/client.js
+test/harness/_*
+
+# 系统
+.DS_Store
+Thumbs.db
