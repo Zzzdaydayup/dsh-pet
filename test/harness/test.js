@@ -475,6 +475,16 @@
     var fs2 = tinyEl ? parseFloat(getComputedStyle(tinyEl).fontSize) : 0;
     check('最小字号不低于 10px', fs2 >= 10, String(fs2));
 
+
+    // ---------- 饭点提示跟随 settings（原来写死 11:30 / 17:30）----------
+    window.__state = window.__mkState({ openAt: Date.now() + 800, openPanel: 'canteen', phase: 'idle' });
+    window.__state.settings.mealSlots = [{ start: '08:00', end: '09:00' }, { start: '20:00', end: '21:00' }];
+    window.__state.canteen.gift = { meal: null, mealOpen: false, mealClaimed: false, wheel: [] };
+    poke();
+    await wait(2800);
+    var mealLine = all('.spg-mealtext, .spg-mealeta').map(function (e) { return text(e); }).join(' | ');
+    check('饭点提示跟随自定义设置', mealLine.indexOf('20:00') >= 0, mealLine);
+
     finish();
   }
 
