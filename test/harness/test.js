@@ -74,21 +74,21 @@
     check('食堂面板出现', !!one('.spg'));
     check('标题为猪猪食堂', text(one('.spg-title')).indexOf('猪猪食堂') >= 0, text(one('.spg-title')));
     check('两条状态条', all('.spg-stat').length === 2, String(all('.spg-stat').length));
-    check('格子数 = 12', all('.spg-slot').length === 12, String(all('.spg-slot').length));
+    check('木牌只挂有货的（≤8）', all('.spg-sign').length > 0 && all('.spg-sign').length <= 8, String(all('.spg-sign').length));
     check('稀有度 class 齐全',
-      all('.spg-slot.rare').length > 0 && all('.spg-slot.epic').length > 0 && all('.spg-slot.legendary').length > 0,
-      'rare=' + all('.spg-slot.rare').length + ' epic=' + all('.spg-slot.epic').length + ' legendary=' + all('.spg-slot.legendary').length);
+      all('.spg-sign.rare, .spg-sign.epic, .spg-sign.legendary').length > 0,
+      'rare=' + all('.spg-sign.rare').length + ' epic=' + all('.spg-sign.epic').length + ' legendary=' + all('.spg-sign.legendary').length);
     check('非饭点不占位（无领饭行）', !one('.spg-mealrow'), one('.spg-mealrow') ? text(one('.spg-mealrow')) : 'ok');
     check('底部两个按钮', all('.spg-actions .spg-btn').length === 2, String(all('.spg-actions .spg-btn').length));
 
     // ---------- 选中 ----------
-    click(all('.spg-slot')[0]);
+    click(all('.spg-sign')[0]);
     await wait(300);
     check('选中后出现详情卡', !!one('.spg-detail'));
     check('详情卡显示名称', text(one('.spg-name')).length > 0, text(one('.spg-name')));
     check('详情卡有稀有度缎带', !!one('.spg-ribbon'), text(one('.spg-ribbon')));
     check('详情卡有效果胶囊', !!one('.spg-effpill'), text(one('.spg-effpill')));
-    check('选中后网格被详情替换', !one('.spg-slot') && !!one('.spg-detailwrap'), String(all('.spg-slot').length));
+    check('选中后场景被详情替换', !one('.spg-scene') && !!one('.spg-detailwrap'), String(all('.spg-scene').length));
 
     // ---------- 喂食成功 ----------
     var feedBtn = all('.spg-actions .spg-btn').filter(function (b) { return text(b).indexOf('喂给它') >= 0; })[0];
@@ -239,7 +239,7 @@
     deselect();
     poke();
     await wait(2800);
-    check('脏库存 key 被过滤', all('.spg-slot').length === 12, '格数=' + all('.spg-slot').length);
+    check('脏库存 key 被过滤', all('.spg-sign').length === 1, '木牌=' + all('.spg-sign').length);
     check('页面上只有一个面板', all('.spg').length === 1, String(all('.spg').length));
 
     // ---------- 宠物在上半屏时面板不出视口 ----------
@@ -370,7 +370,7 @@
     poke();
     window.__state.inventory['snack.corn'] = 3;
     await wait(2800);
-    var cornSlot = all('.spg-slot').filter(function (el) { return el.querySelector('.spg-count'); })[0];
+    var cornSlot = all('.spg-sign')[0];
     if (cornSlot) {
       click(cornSlot);
       await wait(250);
