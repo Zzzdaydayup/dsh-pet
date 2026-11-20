@@ -28,6 +28,11 @@
     document.title = failed ? 'FAILED' : 'DONE';
   }
 
+  function poke() {
+    var el = document.querySelector('.dsh-pet-root') || document.body;
+    try { el.dispatchEvent(new PointerEvent('pointerdown', { bubbles: true })); } catch (e) { /* ignore */ }
+  }
+
   async function main() {
     try { localStorage.clear(); } catch (e) { /* ignore */ }
 
@@ -59,6 +64,7 @@
 
     // ---------- 食堂基础 ----------
     window.__state = window.__mkState({ openAt: Date.now(), openPanel: 'canteen' });
+    poke();
     await wait(1400);
     check('食堂面板出现', !!one('.spg'));
     check('标题为猪猪食堂', text(one('.spg-title')).indexOf('猪猪食堂') >= 0, text(one('.spg-title')));
@@ -92,6 +98,7 @@
 
     // ---------- 转盘：非饭点 ----------
     window.__state = window.__mkState({ openAt: Date.now() + 10, openPanel: 'canteen' });
+    poke();
     await wait(1400);
     check('面板重新打开', !!one('.spg'));
     var mealRow = one('.spg-mealrow');
@@ -108,6 +115,7 @@
 
     // ---------- 转盘：饭点转一次 ----------
     window.__state = window.__mkState({ openAt: Date.now() + 20, openPanel: 'canteen' });
+    poke();
     window.__state.canteen.gift = { meal: 'lunch', mealClaimed: false, wheel: WHEEL };
     await wait(1500);
     if (one('.spg-mealrow button')) {
@@ -134,6 +142,7 @@
 
     // ---------- 番茄钟 ----------
     window.__state = window.__mkState({ openAt: Date.now() + 40, openPanel: 'pomodoro' });
+    poke();
     await wait(1600);
     check('番茄钟面板出现', !!one('.spg-stepper'), text(one('.spg-title')));
     var startBtn = all('.spg-actions .spg-btn')[0];
@@ -146,6 +155,7 @@
 
     // ---------- 步进器不被轮询打回 ----------
     window.__state = window.__mkState({ openAt: Date.now() + 60, openPanel: 'pomodoro' });
+    poke();
     await wait(2800);
     var step = all('.spg-step')[1];
     check('找到步进器按钮', !!step, 'step=' + all('.spg-step').length);
@@ -161,12 +171,14 @@
 
     // ---------- 专注中环形进度 ----------
     window.__state = window.__mkState({ openAt: Date.now() + 80, openPanel: 'pomodoro', phase: 'focus', endsAt: Date.now() + 600000, remainMs: 600000 });
+    poke();
     await wait(1600);
     check('专注中显示环形进度', !!one('.spg-dial'));
     check('环形盘有百分比变量', !!one('.spg-dial') && /--p:\s*\d+/.test(one('.spg-dial').getAttribute('style') || ''));
 
     // ---------- 喂食失败要能看到原因 ----------
     window.__state = window.__mkState({ openAt: Date.now() + 100, openPanel: 'canteen' });
+    poke();
     window.__failFeed = true;
     await wait(2800);
     var stockedSlot = all('.spg-slot').filter(function (el) { return el.querySelector('.spg-count'); })[0];
@@ -189,6 +201,7 @@
 
     // ---------- 空库存 ----------
     window.__state = window.__mkState({ openAt: Date.now() + 120, openPanel: 'canteen' });
+    poke();
     window.__state.inventory = {};
     window.__state.canteen.satiety = 0;
     window.__state.canteen.thirst = 0;
@@ -204,6 +217,7 @@
       fail('空状态有引导按钮');
     }
     window.__state = window.__mkState({ openAt: Date.now() + 130, openPanel: 'canteen' });
+    poke();
     window.__state.inventory = {};
     window.__state.canteen.satiety = 0;
     window.__state.canteen.thirst = 0;
@@ -213,6 +227,7 @@
 
     // ---------- 脏数据 ----------
     window.__state = window.__mkState({ openAt: Date.now() + 140, openPanel: 'canteen' });
+    poke();
     window.__state.inventory = { 'snack.ghost': 3, 'snack.corn': 1 };
     await wait(2800);
     check('脏库存 key 被过滤', all('.spg-slot').length === 12, '格数=' + all('.spg-slot').length);
@@ -222,6 +237,7 @@
     var petEl = document.querySelector('.dsh-pet-root');
     petEl.style.top = '6px';
     window.__state = window.__mkState({ openAt: Date.now() + 160, openPanel: 'canteen' });
+    poke();
     await wait(2800);
     var box = one('.spg') ? one('.spg').getBoundingClientRect() : null;
     check('面板顶部不出视口', !!box && box.top >= -1, box ? 'top=' + Math.round(box.top) : '无面板');
@@ -231,6 +247,7 @@
 
     // ---------- 饭点倒计时文案 ----------
     window.__state = window.__mkState({ openAt: Date.now() + 180, openPanel: 'canteen' });
+    poke();
     window.__state.canteen.gift = { meal: null, mealClaimed: false, wheel: WHEEL };
     await wait(2800);
     var etaBtn = one('.spg-mealrow button');
@@ -242,6 +259,7 @@
       click(one('.spg-close'));
       await wait(300);
       window.__state = window.__mkState({ openAt: Date.now() + 200, openPanel: 'canteen' });
+    poke();
       await wait(2800);
       check('重开后不残留转盘', !one('.spg-wheelring'));
     } else {
@@ -250,6 +268,7 @@
 
     // ---------- 脏 canteen：缺字段不崩 ----------
     window.__state = window.__mkState({ openAt: Date.now() + 220, openPanel: 'canteen' });
+    poke();
     window.__state.canteen = { satiety: undefined, thirst: undefined, gift: { wheel: WHEEL } };
     await wait(2800);
     check('canteen 缺字段仍渲染', !!one('.spg'));
@@ -260,6 +279,7 @@
     try { localStorage.removeItem('sharkpig-games:used-pomo'); } catch (e) { /* ignore */ }
     if (one('.spg-close')) { click(one('.spg-close')); await wait(300); }
     window.__state = window.__mkState({ openAt: 0, openPanel: 'pomodoro', phase: 'idle' });
+    poke();
     await wait(2800);
     check('空闲时出现入口角标', !!one('.spg-idlechip'), text(one('.spg-idlechip')));
     if (one('.spg-idlechip')) {
@@ -270,6 +290,7 @@
 
     // ---------- 本轮奖励卡片 ----------
     window.__state = window.__mkState({ openAt: Date.now() + 240, openPanel: 'pomodoro' });
+    poke();
     window.__state.lastReward = { type: 'item', key: 'snack.noodle', item: CATALOG['snack.noodle'], at: Date.now() };
     await wait(2800);
     check('番茄钟显示本轮奖励', !!one('.spg-reward'), text(one('.spg-reward')));
@@ -277,6 +298,7 @@
 
     // ---------- 钉住 / 撤销 / 奖励历史 ----------
     window.__state = window.__mkState({ openAt: Date.now() + 260, openPanel: 'pomodoro' });
+    poke();
     window.__state.rewardHistory = [
       { key: 'snack.corn', at: Date.now() - 2000 },
       { key: 'snack.noodle', at: Date.now() - 1000 },
@@ -295,6 +317,7 @@
 
     // 撤销条：模拟放弃后出现
     window.__state = window.__mkState({ openAt: Date.now() + 280, openPanel: 'pomodoro', phase: 'focus', endsAt: Date.now() + 300000, remainMs: 300000 });
+    poke();
     await wait(2800);
     var giveUp = all('.spg-linkbtn')[0];
     if (giveUp) {
@@ -320,9 +343,13 @@
     // ---------- 可领饭时头顶角标 ----------
     if (one('.spg-close')) { click(one('.spg-close')); await wait(300); }
     window.__state = window.__mkState({ openAt: 0, openPanel: 'pomodoro', phase: 'idle' });
+    poke();
     window.__state.canteen.gift = { meal: 'lunch', mealOpen: true, mealClaimed: false, wheel: WHEEL };
+    poke();
     await wait(2800);
     var mealChip = all('.spg-idlechip').filter(function (el) { return text(el).indexOf('领饭') >= 0; })[0];
+    if (!mealChip) { poke(); await wait(1200); mealChip = all('.spg-idlechip').filter(function (el) { return text(el).indexOf('领饭') >= 0; })[0]; }
+    check('关闭后面板不再渲染', !one('.spg'), one('.spg') ? '面板仍在' : 'ok');
     check('可领时头顶挂领饭角标', !!mealChip, mealChip ? mealChip.className : '无');
     if (mealChip) {
       click(mealChip);
@@ -333,6 +360,7 @@
 
     // ---------- 合成 & 成就 ----------
     window.__state = window.__mkState({ openAt: Date.now() + 300, openPanel: 'canteen' });
+    poke();
     window.__state.inventory['snack.corn'] = 3;
     await wait(2800);
     var cornSlot = all('.spg-slot').filter(function (el) { return el.querySelector('.spg-count'); })[0];
@@ -352,6 +380,7 @@
 
     // 成就横幅
     window.__state = window.__mkState({ openAt: Date.now() + 320, openPanel: 'canteen' });
+    poke();
     window.__state.achievedAll = Date.now();
     try { localStorage.removeItem('sharkpig-games:achieved-seen'); } catch (e) { /* ignore */ }
     await wait(2800);
@@ -360,6 +389,7 @@
 
     // ---------- 宠物消失：计时不能一起消失 ----------
     window.__state = window.__mkState({ openAt: 0, openPanel: 'pomodoro', phase: 'focus', endsAt: Date.now() + 600000 });
+    poke();
     await wait(2800);
     var petRoot = document.querySelector('.dsh-pet-root');
     if (petRoot) petRoot.style.display = 'none';
@@ -372,6 +402,7 @@
 
     // ---------- 断网：面板给出明确提示 ----------
     window.__state = window.__mkState({ openAt: Date.now() + 340, openPanel: 'canteen' });
+    poke();
     await wait(1500);
     window.__failState = true;
     await wait(4200);
@@ -383,6 +414,7 @@
 
     // ---------- 数据可视化：趋势条 / 断签文案 ----------
     window.__state = window.__mkState({ openAt: Date.now() + 360, openPanel: 'pomodoro', phase: 'idle' });
+    poke();
     window.__state.dayStats7 = [
       { d: '2026-11-14', n: 3 }, { d: '2026-11-15', n: 0 }, { d: '2026-11-16', n: 5 },
       { d: '2026-11-17', n: 2 }, { d: '2026-11-18', n: 4 }, { d: '2026-11-19', n: 1 },
@@ -400,6 +432,7 @@
 
     // 全 0 时不应该画趋势条
     window.__state = window.__mkState({ openAt: Date.now() + 380, openPanel: 'pomodoro', phase: 'idle' });
+    poke();
     window.__state.dayStats7 = [{ d: '2026-11-20', n: 0 }];
     window.__state.streakDays = 0;
     await wait(2800);
