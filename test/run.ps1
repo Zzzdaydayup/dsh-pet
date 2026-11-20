@@ -38,7 +38,7 @@ function Invoke-PluginReload {
   Write-Host "  插件已重载" -ForegroundColor DarkGray
 }
 
-﻿# 一键回归测试：前端面板（真机 harness） + 宿主 API 冒烟
+# 一键回归测试：前端面板（真机 harness） + 宿主 API 冒烟
 # 用法: pwsh -File D:\pet\dsh-pet-games\test\run.ps1
 $ErrorActionPreference = 'Stop'
 $root = Split-Path $PSScriptRoot -Parent
