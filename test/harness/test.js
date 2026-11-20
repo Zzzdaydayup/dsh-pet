@@ -478,7 +478,7 @@
     poke();
     await wait(2800);
     check('状态条有 progressbar 语义', all('.spg-track[role="progressbar"]').length >= 2, String(all('.spg-track[role="progressbar"]').length));
-    var tinyEl = one('.spg-eta');
+    var tinyEl = one('.spg-stat-top');
     var fs2 = tinyEl ? parseFloat(getComputedStyle(tinyEl).fontSize) : 0;
     check('最小字号不低于 10px', fs2 >= 10, String(fs2));
 
