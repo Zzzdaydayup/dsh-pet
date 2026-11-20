@@ -1,0 +1,16 @@
+{
+  "number": 2,
+  "buildId": "f4471796924f",
+  "createdAt": "2026-11-20T12:50:03.442Z",
+  "note": "像素素材：猪厨师、一碗饭、食堂夜景",
+  "title": "猪猪食堂 · 收货小游戏",
+  "bytes": 227125,
+  "files": {
+    "game.js": "9c50f6a865626c55d02809bfed0e1a80716aaac397c6223b983e9f2167034ce0",
+    "game.json": "00c54484e319ae9e255afab4a19582b198d5de6b95fe5fe85eba45d56ef8c1f6",
+    "assets/ASSETS.json": "8606925665f7b82986c2e2b997ca71e4b941be518e221e669275f9982d853844",
+    "assets/background.svg": "c2d76ada27257cd430e41ae1a0a715ac197050d7e1bd60d676fa4b51f9f7c1c4",
+    "assets/hero.svg": "d068628a1c86e6a9e8d72bfc1b4e3d53791486e8461d496e0916735aaa9aef41",
+    "assets/pickup.svg": "040250032c146e4a9db47414ee1f9c706c9f6dfb83dfb7d3355e77d965012932"
+  }
+}

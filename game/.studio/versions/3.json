@@ -1,0 +1,17 @@
+{
+  "number": 3,
+  "buildId": "f43a8f6aef90",
+  "createdAt": "2026-11-20T12:50:40.154Z",
+  "note": "中文标题 + 像素捣蛋鼠 + 平衡难度",
+  "title": "猪猪食堂 · 收货小游戏",
+  "bytes": 228860,
+  "files": {
+    "game.js": "49b68c26972b21ea666d49bb3f77f707174a962ef1dab72449a5991531385058",
+    "game.json": "364d359806fab40d298fa4b410ccdfa6e86a6b5c229f6d33dc66c12f9f027165",
+    "assets/ASSETS.json": "ae91305a1d49c63c40d93ec8ca8cd4a58930fb8af3fc81b48642e1b2df9d5ad9",
+    "assets/background.svg": "c2d76ada27257cd430e41ae1a0a715ac197050d7e1bd60d676fa4b51f9f7c1c4",
+    "assets/enemy.svg": "2e908c36accf5b12a107665d220659055eb9a434895270865f1a398716a68c30",
+    "assets/hero.svg": "d068628a1c86e6a9e8d72bfc1b4e3d53791486e8461d496e0916735aaa9aef41",
+    "assets/pickup.svg": "040250032c146e4a9db47414ee1f9c706c9f6dfb83dfb7d3355e77d965012932"
+  }
+}
