@@ -682,3 +682,40 @@ petSettings = () => state.pomodoro;                      // mount 里注入
 
 ## 回归
 前端 **71** 项 + 宿主 **22** 项，`-Reload` 模式下全过。
+
+---
+
+# 仓库化：git clone 即用（不再发压缩包）
+
+## 目标
+换一台电脑 ①`git clone` ②对 agent 说一句「装一下」→ 装好自检通过。发版只 `git push`，不再产出 release zip。
+
+## 做了什么
+| 改动 | 说明 |
+|---|---|
+| `git init -b main` + 首次提交 | 29 个文件，1.7 MB（含 12 张食材图） |
+| `.gitignore` / `.gitattributes` | 忽略 node_modules、`*.bak`、`.corrupt-*`、测试产物；文本统一 LF |
+| `LICENSE` | MIT（README 早就写了 MIT，但一直没有文件） |
+| **`test/harness/` 内置** | 把无头 Chrome 测试页（index.html + test.js + React UMD + shot.html，172 KB）收进仓库，回归不再依赖仓库外路径 |
+| `test/run.ps1` 可移植 | `$root`/`$harness` 改为 `$PSScriptRoot` 相对路径；Chrome 路径可用 `CHROME_PATH` 覆盖 |
+| **`AGENTS.md`** | 给 agent 的安装手册：环境探测 → 安装 → 三条验证 → 排障 → 卸载；开头写死「禁止手改 cordis.patch.yml」 |
+| `scripts/install.ps1` / `install.sh` | 一键安装（自动装 `dsh-pet`、`dsh plugin add`、验证配置树） |
+| README 重写 | 安装/更新/卸载/排障 四段在前，玩法在后 |
+| `package.json` 补 metadata | repository/homepage/bugs/engines，`files` 加 AGENTS/LICENSE |
+
+## 顺带修掉的回归缺陷（审查报的严重问题）
+`run.ps1 -Reload` 原来「重载后固定睡 13 秒就开跑」→ 路由还没注册，首个 POST 得 405，整段被 catch 吞掉，
+**宿主 22 项其实一条没跑**。现在：
+- 重载后**轮询 `/state` 直到 200**（≤30 秒）才进宿主段
+- `PostJson` 失败时抛出带接口名的错误，catch 能说清是哪一步
+- 断言数阈值文案从「52」修正为「71」
+
+## 验收（本机模拟新电脑）
+1. `git clone` 到临时目录 → `node --check` 两个文件通过
+2. **在克隆副本里直接跑 `test/run.ps1`** → 前端 71 项 + 宿主 22 项全过（证明路径自足）
+3. `npm pack --dry-run` → 打包清单含 `lib/`、12 张 png、`cordis.patch.yml`、README、AGENTS、LICENSE
+4. 在空白目录 `pnpm add file:<clone>` → 装出 `lib/index.js` + 12 张图 + `cordis.patch.yml` + `AGENTS.md`，布局正确
+
+## 还差一步（需要你）
+推送到 GitHub 需要：仓库 owner/名称、可见性、以及一次认证（本机 `gh` 未装）。
+命令已备好，见对话里的三步。
