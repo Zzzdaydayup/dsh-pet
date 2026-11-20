@@ -438,6 +438,22 @@
     await wait(2800);
     check('全 0 时不画趋势条', !one('.spg-spark'));
 
+
+    // ---------- 可访问性 ----------
+    window.__state = window.__mkState({ openAt: Date.now() + 400, openPanel: 'pomodoro', phase: 'idle' });
+    poke();
+    await wait(2800);
+    var dlg = one('.spg');
+    check('面板有 dialog 语义', !!dlg && dlg.getAttribute('role') === 'dialog', dlg ? dlg.getAttribute('role') : '无');
+    check('面板有可读名称', !!dlg && !!dlg.getAttribute('aria-label'), dlg ? dlg.getAttribute('aria-label') : '无');
+    check('关闭按钮有 aria-label', !!one('.spg-close') && !!one('.spg-close').getAttribute('aria-label'), one('.spg-close') ? one('.spg-close').getAttribute('aria-label') : '无');
+    check('图标按钮都可聚焦', all('.spg-close, .spg-pin, .spg-dnd').every(function (b) { return b.tabIndex >= 0; }));
+    // Esc 关面板
+    document.dispatchEvent(new KeyboardEvent('keydown', { key: 'Escape', bubbles: true }));
+    window.dispatchEvent(new KeyboardEvent('keydown', { key: 'Escape', bubbles: true }));
+    await wait(400);
+    check('Esc 能关闭面板', !one('.spg'));
+
     finish();
   }
 
