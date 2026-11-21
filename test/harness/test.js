@@ -135,17 +135,17 @@
         click(hub);
         await wait(3600);
         check('点击转盘触发 POST /meal', calls('/meal').length === 1, JSON.stringify(calls('/meal')[0] ? calls('/meal')[0].body : null));
-        check('抽中后弹气泡（在转盘上）', !!one('.spg-prize') && !!one('.spg-wheelring'), 'prize=' + !!one('.spg-prize'));
+        check('中奖时只显示气泡（单层，转盘隐藏）', !!one('.spg-prize') && !one('.spg-wheelring'), 'prize=' + !!one('.spg-prize') + ' ring=' + !!one('.spg-wheelring'));
         var pz = one('.spg-prize');
         var pzPos = pz ? getComputedStyle(pz).position : 'none';
-        check('气泡是绝对定位覆盖层', !!pz && pzPos === 'absolute', 'pos=' + pzPos);
+        check('气泡在木板内', !!pz && !!one('.spg-wheelboard'), 'inBoard=' + !!(pz && one('.spg-wheelboard')));
         check('气泡显示食材图片', !!(one('.spg-prize') && one('.spg-prize').querySelector('img')), 'img=' + !!(one('.spg-prize') && one('.spg-prize').querySelector('img')));
         var pzBtns = one('.spg-prize') ? one('.spg-prize').querySelectorAll('button') : [];
         check('气泡只有一个按钮且是「收下」', pzBtns.length === 1 && text(pzBtns[0]).indexOf('收下') >= 0, 'btns=' + pzBtns.length + ' txt=' + (pzBtns[0] ? text(pzBtns[0]) : '-'));
         var pzClose = one('.spg-prize') ? one('.spg-prize').querySelector('button') : null;
         if (pzClose) { click(pzClose); await wait(300); }
         else if (one('.spg-wheelclose')) { click(one('.spg-wheelclose')); await wait(300); }
-        check('收起后回到列表', !one('.spg-wheelwrap'), 'ok');
+        check('点收下后转盘还在（只关弹窗）', !!one('.spg-wheelring') && !one('.spg-prize'), 'ring=' + !!one('.spg-wheelring') + ' prize=' + !!one('.spg-prize'));
       }
     } else {
       fail('饭点状态下的领饭按钮');
