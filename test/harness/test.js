@@ -135,11 +135,15 @@
         click(hub);
         await wait(3600);
         check('点击转盘触发 POST /meal', calls('/meal').length === 1, JSON.stringify(calls('/meal')[0] ? calls('/meal')[0].body : null));
-        check('抽中后弹气泡（图+名字）', !!one('.spg-prize') && !!one('.spg-prize-name') && !!one('.spg-prize-pic'), one('.spg-prize-name') ? text(one('.spg-prize-name')) : '无');
-        check('气泡盖在转盘位置', !!one('.spg-prize.on-wheel') && !one('.spg-wheelring'), 'prize=' + !!one('.spg-prize'));
-        check('气泡显示食材图片', !!one('.spg-prize-pic img'), one('.spg-prize-pic') ? '有图' : '无图');
-        check('气泡只有「收下」一个按钮', !!one('.spg-prize-x') && !one('.spg-prize-eat'), 'x=' + !!one('.spg-prize-x') + ' eat=' + !!one('.spg-prize-eat'));
-        if (one('.spg-prize-x')) { click(one('.spg-prize-x')); await wait(300); }
+        check('抽中后弹气泡（在转盘上）', !!one('.spg-prize') && !!one('.spg-wheelring'), 'prize=' + !!one('.spg-prize'));
+        var pz = one('.spg-prize');
+        var pzPos = pz ? getComputedStyle(pz).position : 'none';
+        check('气泡是绝对定位覆盖层', !!pz && pzPos === 'absolute', 'pos=' + pzPos);
+        check('气泡显示食材图片', !!(one('.spg-prize') && one('.spg-prize').querySelector('img')), 'img=' + !!(one('.spg-prize') && one('.spg-prize').querySelector('img')));
+        var pzBtns = one('.spg-prize') ? one('.spg-prize').querySelectorAll('button') : [];
+        check('气泡只有一个按钮且是「收下」', pzBtns.length === 1 && text(pzBtns[0]).indexOf('收下') >= 0, 'btns=' + pzBtns.length + ' txt=' + (pzBtns[0] ? text(pzBtns[0]) : '-'));
+        var pzClose = one('.spg-prize') ? one('.spg-prize').querySelector('button') : null;
+        if (pzClose) { click(pzClose); await wait(300); }
         else if (one('.spg-wheelclose')) { click(one('.spg-wheelclose')); await wait(300); }
         check('收起后回到列表', !one('.spg-wheelwrap'), 'ok');
       }

@@ -97,6 +97,8 @@
   var wantSel = /[?&]sel=([^&]+)/.exec(location.search);
   if (wantSel) { window.__wantSel = decodeURIComponent(wantSel[1]); }
   if (/[?&]wheel=1/.test(location.search)) { window.__wantWheel = true; }
+  var pm = location.search.match(/[?&]prize=([^&]+)/);
+  if (pm) { window.__forcePrize = decodeURIComponent(pm[1]); }
   window.__state.canteen.gift.meal = q.get('meal') === '1' ? 'lunch' : null;
 
   window.fetch = (url, opts) => {
