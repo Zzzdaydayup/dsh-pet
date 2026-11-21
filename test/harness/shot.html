@@ -36,7 +36,7 @@
     'drink.chagee':      { kind: 'drink', name: '霸王茶姬', rarity: 'epic',      emoji: '🧋', rarityLabel: '史诗', value: 38 },
     'drink.luckin':      { kind: 'drink', name: '瑞幸',     rarity: 'common',    emoji: '☕', rarityLabel: '普通', value: 22 },
   };
-  const WHEEL = ['snack.corn','snack.noodle','drink.water','snack.chips','drink.mangopomelo','snack.jianbing','drink.tea','snack.hotpot'];
+  const WHEEL = ['snack.corn','snack.jianbing','snack.noodle','snack.chips','snack.rice','snack.chicken','snack.hotpot','drink.water','drink.tea','drink.mangopomelo','drink.chagee','drink.luckin'];
 
   window.__mkState = (over) => Object.assign({
     ok: true, phase: 'idle', endsAt: 0, remainMs: 0, totalMs: 1500000,
@@ -96,6 +96,7 @@
   // 支持 ?sel=snack.corn：截图时模拟"选中某个食材"（详情卡会替换网格）
   var wantSel = /[?&]sel=([^&]+)/.exec(location.search);
   if (wantSel) { window.__wantSel = decodeURIComponent(wantSel[1]); }
+  if (/[?&]wheel=1/.test(location.search)) { window.__wantWheel = true; }
   window.__state.canteen.gift.meal = q.get('meal') === '1' ? 'lunch' : null;
 
   window.fetch = (url, opts) => {
