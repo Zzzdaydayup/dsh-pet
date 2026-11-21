@@ -88,7 +88,7 @@
     check('详情卡显示名称', text(one('.spg-name')).length > 0, text(one('.spg-name')));
     check('详情卡有稀有度缎带', !!one('.spg-ribbon'), text(one('.spg-ribbon')));
     check('详情卡有效果胶囊', !!one('.spg-effpill'), text(one('.spg-effpill')));
-    check('选中后场景被详情替换', !one('.spg-scene') && !!one('.spg-detailwrap'), String(all('.spg-scene').length));
+    check('选中后场景常驻+详情浮层', !!one('.spg-scene') && !!one('.spg-detailwrap-float'), 'scene=' + all('.spg-scene').length + ' float=' + all('.spg-detailwrap-float').length);
 
     // ---------- 喂食成功 ----------
     var feedBtn = all('.spg-actions .spg-btn').filter(function (b) { return text(b).indexOf('喂给它') >= 0; })[0];

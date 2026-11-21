@@ -42,9 +42,14 @@ for ($i = 1; $i -le $Tries; $i++) {
   $before = $null
   if (Test-Path $Out) { $before = (Get-FileHash $Out).Hash }
 
-  $null = & $chrome --headless=new --disable-gpu --no-first-run --no-default-browser-check `
-    --user-data-dir="$ud" --hide-scrollbars --force-device-scale-factor=1 `
-    --window-size="$W,$H" --virtual-time-budget=9000 --screenshot="$Out" $url 2>&1
+  $errFile = Join-Path $env:TEMP ("shot-" + [guid]::NewGuid().ToString("N").Substring(0,6) + ".err")
+  $proc = Start-Process -FilePath $chrome -PassThru -WindowStyle Hidden -RedirectStandardError $errFile -ArgumentList @(
+    "--headless=new", "--disable-gpu", "--no-first-run", "--no-default-browser-check",
+    "--user-data-dir=$ud", "--hide-scrollbars", "--force-device-scale-factor=1",
+    "--window-size=$W,$H", "--virtual-time-budget=9000", "--screenshot=$Out", $url
+  )
+  $null = $proc.WaitForExit(45000)
+  Remove-Item $errFile -Force -ErrorAction SilentlyContinue
 
   Start-Sleep -Milliseconds 300
   if (Test-Path $Out) {
