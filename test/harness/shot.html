@@ -41,7 +41,7 @@
   window.__mkState = (over) => Object.assign({
     ok: true, phase: 'idle', endsAt: 0, remainMs: 0, totalMs: 1500000,
     roundsToday: 2, focusTotalSec: 3000, focusSec: 1500,
-    settings: { focusSec: 1500, shortBreakSec: 300, longBreakSec: 900, longEvery: 4, lockPet: true },
+    settings: { focusSec: 1500, shortBreakSec: 300, longBreakSec: 900, longEvery: 4, lockPet: true, mealSlots: [{ start: '11:30', end: '14:30' }, { start: '16:30', end: '20:30' }] },
     inventory: Object.fromEntries(Object.keys(CATALOG).map((k, i) => [k, (i % 3) + 1])),
     openAt: 0, openPanel: 'pomodoro',
     canteen: {
