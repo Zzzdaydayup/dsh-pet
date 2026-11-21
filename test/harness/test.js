@@ -124,8 +124,8 @@
     window.__state.canteen.gift = { meal: 'lunch', mealOpen: true, mealClaimed: false, wheel: WHEEL };
     poke();
     await wait(3000);
-    if (one('.spg-mealrow button')) {
-      click(one('.spg-mealrow button'));
+    if (one('.spg-bento')) {
+      click(one('.spg-bento'));
       await wait(300);
       var hub = one('.spg-hub');
       check('饭点时中心按钮可用', !!hub && hub.disabled === false, hub ? 'disabled=' + hub.disabled : '无');
