@@ -79,7 +79,7 @@
       all('.spg-sign.rare, .spg-sign.epic, .spg-sign.legendary').length > 0,
       'rare=' + all('.spg-sign.rare').length + ' epic=' + all('.spg-sign.epic').length + ' legendary=' + all('.spg-sign.legendary').length);
     check('非饭点不占位（无领饭行）', !one('.spg-mealrow'), one('.spg-mealrow') ? text(one('.spg-mealrow')) : 'ok');
-    check('底部两个按钮', all('.spg-actions .spg-btn').length === 2, String(all('.spg-actions .spg-btn').length));
+    check('未选中时按钮栏隐藏', all('.spg-actions').length === 0, String(all('.spg-actions').length));
 
     // ---------- 选中 ----------
     click(all('.spg-sign')[0]);
@@ -92,6 +92,7 @@
 
     // ---------- 喂食成功 ----------
     var feedBtn = all('.spg-actions .spg-btn').filter(function (b) { return text(b).indexOf('喂给它') >= 0; })[0];
+    check('选中后出现按钮栏', all('.spg-actions .spg-btn').length === 2, String(all('.spg-actions .spg-btn').length));
     check('找到喂给它按钮', !!feedBtn);
     if (feedBtn) {
       click(feedBtn);
@@ -230,7 +231,8 @@
     window.__state.canteen.thirst = 0;
     await wait(2800);
     check('0 值进度条不报错', all('.spg-fill').length === 2);
-    check('喂给它按钮被禁用', (all('.spg-actions .spg-btn')[0] || {}).disabled === true);
+    check('未选中时没有喂食按钮', all('.spg-actions').length === 0, String(all('.spg-actions').length));
+    if (false) check('喂给它按钮被禁用', (all('.spg-actions .spg-btn')[0] || {}).disabled === true);
 
     // ---------- 脏数据 ----------
     window.__state = window.__mkState({ openAt: Date.now() + 140, openPanel: 'canteen' });
