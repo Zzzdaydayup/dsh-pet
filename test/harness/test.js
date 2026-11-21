@@ -122,10 +122,12 @@
     // ---------- 转盘：饭点转一次 ----------
     window.__state = window.__mkState({ openAt: Date.now() + 20, openPanel: 'canteen' });
     window.__state.canteen.gift = { meal: 'lunch', mealOpen: true, mealClaimed: false, wheel: WHEEL };
+    deselect();   // 先取消选中，底部才会出现「领饭」而不是「喂给它」
     poke();
     await wait(3000);
-    if (one('.spg-bento')) {
-      click(one('.spg-bento'));
+    var mealBtn = all('.spg-actions .spg-btn').filter(function (b) { return text(b).indexOf('领') >= 0; })[0];
+    if (mealBtn) {
+      click(mealBtn);
       await wait(300);
       var hub = one('.spg-hub');
       check('饭点时中心按钮可用', !!hub && hub.disabled === false, hub ? 'disabled=' + hub.disabled : '无');
@@ -354,6 +356,7 @@
     window.__state = window.__mkState({ openAt: 0, openPanel: 'pomodoro', phase: 'idle' });
     poke();
     window.__state.canteen.gift = { meal: 'lunch', mealOpen: true, mealClaimed: false, wheel: WHEEL };
+    deselect();   // 先取消选中，底部才会出现「领饭」而不是「喂给它」
     poke();
     await wait(2800);
     var mealChip = all('.spg-idlechip').filter(function (el) { return text(el).indexOf('领饭') >= 0; })[0];
