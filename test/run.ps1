@@ -234,7 +234,9 @@ try {
 if ($hadState -and (Test-Path $stateBak)) {
   Copy-Item $stateBak $stateFile -Force
   Remove-Item $stateBak -Force -ErrorAction SilentlyContinue
-  Write-Host "  已恢复测试前的存档（重载插件后生效）" -ForegroundColor DarkGray
+  # 只还原文件不够：插件内存里还是测试数据，会被 60 秒后的落盘覆盖回去
+  try { PostJson 'reload' '{}' | Out-Null } catch { }
+  Write-Host "  已恢复测试前的存档（并让插件重新读盘）" -ForegroundColor DarkGray
 }
 Write-Host ""
 if ($fail -eq 0) { Write-Host "===== 全部通过 =====" -ForegroundColor Green } else { Write-Host ("===== " + $fail + " 项失败 =====") -ForegroundColor Red; exit 1 }
