@@ -136,11 +136,9 @@
         await wait(3600);
         check('点击转盘触发 POST /meal', calls('/meal').length === 1, JSON.stringify(calls('/meal')[0] ? calls('/meal')[0].body : null));
         check('抽中后弹气泡（图+名字）', !!one('.spg-prize') && !!one('.spg-prize-name') && !!one('.spg-prize-pic'), one('.spg-prize-name') ? text(one('.spg-prize-name')) : '无');
-        var disc = one('.spg-wheeldisc');
-        var rot = disc ? (disc.getAttribute('style') || '') : '';
-        var angle = Number((rot.match(/rotate\(([-\d.]+)deg\)/) || [0, 0])[1]);
-        check('转盘确实转了多圈', angle >= 1800, 'angle=' + angle);
-        check('转完后中心按钮禁用', !!one('.spg-hub') && one('.spg-hub').disabled === true);
+        check('气泡盖在转盘位置', !!one('.spg-prize.on-wheel') && !one('.spg-wheelring'), 'prize=' + !!one('.spg-prize'));
+        check('气泡显示食材图片', !!one('.spg-prize-pic img'), one('.spg-prize-pic') ? '有图' : '无图');
+        check('气泡只有「收下」一个按钮', !!one('.spg-prize-x') && !one('.spg-prize-eat'), 'x=' + !!one('.spg-prize-x') + ' eat=' + !!one('.spg-prize-eat'));
         if (one('.spg-prize-x')) { click(one('.spg-prize-x')); await wait(300); }
         else if (one('.spg-wheelclose')) { click(one('.spg-wheelclose')); await wait(300); }
         check('收起后回到列表', !one('.spg-wheelwrap'), 'ok');
