@@ -16,6 +16,14 @@
   }
   function calls(path) { return window.__calls.filter(function (c) { return c.url.indexOf(path) >= 0; }); }
   function text(el) { return el ? String(el.textContent || '') : '无'; }
+  function rotOf(t) {
+    var m = /matrix\(([^)]+)\)/.exec(t || '');
+    if (!m) return 0;
+    var v = m[1].split(',').map(Number);
+    return Math.atan2(v[1], v[0]) * 180 / Math.PI;
+  }
+  function normAng(a) { return ((a % 360) + 540) % 360 - 180; }
+  function maxAbs(a) { return a.reduce(function (m, x) { return Math.max(m, Math.abs(x)); }, 0); }
 
   function finish() {
     var errs = window.__errors.slice();
@@ -131,6 +139,62 @@
       await wait(300);
       var hub = one('.spg-hub');
       check('饭点时中心按钮可用', !!hub && hub.disabled === false, hub ? 'disabled=' + hub.disabled : '无');
+
+      // ---------- 转盘几何：图标必须落在扇区中线、同一半径、正向，且与 SVG 盘面同心 ----------
+      var ring = one('.spg-wheelring');
+      if (ring) {
+        var disc = one('.spg-wheeldisc');
+        var svg = ring.querySelector('svg');
+        var rr = ring.getBoundingClientRect();
+        var cx = rr.left + rr.width / 2, cy = rr.top + rr.height / 2;
+        var scale = rr.width / (ring.clientWidth || 190);
+        var discRot = rotOf(disc ? getComputedStyle(disc).transform : '');
+        var wraps = all('.spg-segwrap');
+        var seg = 360 / Math.max(1, wraps.length);
+        var geoItems = wraps.map(function (w, i) {
+          var el = w.querySelector('.spg-segpos');
+          var b = el ? el.getBoundingClientRect() : { left: cx, top: cy, width: 0, height: 0 };
+          var ix = b.left + b.width / 2, iy = b.top + b.height / 2;
+          return {
+            i: i, ang: Math.atan2(ix - cx, -(iy - cy)) * 180 / Math.PI,
+            r: Math.sqrt(Math.pow(ix - cx, 2) + Math.pow(iy - cy, 2)),
+            net: normAng(discRot + rotOf(getComputedStyle(w).transform) + rotOf(getComputedStyle(el).transform))
+          };
+        });
+        var radii = geoItems.map(function (t) { return t.r; });
+        check('转盘图标同一半径', radii.length > 0 && maxAbs(radii.map(function (r) { return r - 65 * scale; })) <= 0.6,
+          'r=' + radii.map(function (r) { return r.toFixed(1); }).join('/') + ' 期望=' + (65 * scale).toFixed(1));
+        var angErrs = geoItems.map(function (t) { return normAng(t.ang - (t.i * seg + seg / 2 + discRot)); });
+        check('转盘图标落在扇区中线', angErrs.length > 0 && maxAbs(angErrs) <= 0.6, 'err=' + maxAbs(angErrs).toFixed(2) + '°');
+        check('转盘图标静止正向（无残留旋转）', geoItems.length > 0 && maxAbs(geoItems.map(function (t) { return t.net; })) <= 0.6,
+          'net=' + geoItems.map(function (t) { return t.net.toFixed(1); }).join('/'));
+        var ctm = svg ? svg.getScreenCTM() : null;
+        var lineEls = svg ? svg.querySelectorAll('line[stroke="#3d230d"]') : [];
+        var lineAngs = [];
+        if (ctm) {
+          Array.prototype.forEach.call(lineEls, function (l) {
+            var pt = new DOMPoint(+l.getAttribute('x2'), +l.getAttribute('y2')).matrixTransform(ctm);
+            lineAngs.push(Math.atan2(pt.x - cx, -(pt.y - cy)) * 180 / Math.PI);
+          });
+        }
+        var midErrs = geoItems.map(function (t) {
+          return lineAngs[t.i] === undefined ? 999 : normAng(t.ang - (lineAngs[t.i] + seg / 2));
+        });
+        check('转盘图标与扇区分隔线同圆心', midErrs.length === geoItems.length && maxAbs(midErrs) <= 0.6,
+          'lines=' + lineAngs.length + ' err=' + maxAbs(midErrs).toFixed(2) + '°');
+        check('转盘 SVG 铺满木盒（190 不是 200）', !!svg && svg.clientWidth === ring.clientWidth && svg.clientHeight === ring.clientHeight,
+          svg ? svg.clientWidth + 'x' + svg.clientHeight + ' / ' + ring.clientWidth + 'x' + ring.clientHeight : '无 svg');
+        var sb = svg ? svg.getBoundingClientRect() : null;
+        check('木外圈与盘面同心', !!sb && Math.abs(sb.left + sb.width / 2 - cx) <= 0.6 && Math.abs(sb.top + sb.height / 2 - cy) <= 0.6,
+          sb ? 'svg中心=' + (sb.left + sb.width / 2 - cx).toFixed(2) + ',' + (sb.top + sb.height / 2 - cy).toFixed(2) : '无 svg');
+        var ptr = one('.spg-pointer'), hubEl = one('.spg-hub');
+        var pr = ptr ? ptr.getBoundingClientRect() : null, hr = hubEl ? hubEl.getBoundingClientRect() : null;
+        check('指针与中心钮对齐圆心', !!pr && !!hr && Math.abs(pr.left + pr.width / 2 - cx) <= 0.6 && Math.abs(hr.left + hr.width / 2 - cx) <= 0.6 && Math.abs(hr.top + hr.height / 2 - cy) <= 0.6,
+          pr && hr ? '指针dx=' + (pr.left + pr.width / 2 - cx).toFixed(2) + ' 钮dx=' + (hr.left + hr.width / 2 - cx).toFixed(2) + ' 钮dy=' + (hr.top + hr.height / 2 - cy).toFixed(2) : '无');
+      } else {
+        check('转盘几何（找到 .spg-wheelring）', false, 'no ring');
+      }
+
       if (hub && !hub.disabled) {
         click(hub);
         await wait(3600);

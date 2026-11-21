@@ -182,6 +182,17 @@
       var SW = svg.clientWidth || 200, SH = svg.clientHeight || 200;
       var discTf = matInfo(getComputedStyle(disc).transform);
       var wheelRot = ((discTf.rot % 360) + 360) % 360;
+      var outerC = svg.querySelector('circle[r="99"]');
+      var brassC = svg.querySelector('circle[stroke="url(#wfBrass)"]');
+      function svgPoint(el, x, y) {
+        var m = el.getScreenCTM();
+        var p = new DOMPoint(x, y).matrixTransform(m);
+        return { x: p.x, y: p.y };
+      }
+      var outerCenter = outerC ? svgPoint(outerC, 100, 100) : null;
+      var outerEdge = outerC ? svgPoint(outerC, 199, 100) : null;
+      var brassCenter = brassC ? svgPoint(brassC, 100, 100) : null;
+      var brassEdge = brassC ? svgPoint(brassC, 186, 100) : null;
 
       var wraps = [].slice.call(document.querySelectorAll('.spg-segwrap'));
       var items = wraps.map(function (w, i) {
@@ -258,6 +269,14 @@
         svgLayout: { w: SW, h: SH },
         svgScale: +(SW / 200).toFixed(4),
         svgCenterOffset: [+(S.cx - cx).toFixed(2), +(S.cy - cy).toFixed(2)],
+        outerCircle: outerCenter ? {
+          dx: +(outerCenter.x - cx).toFixed(2), dy: +(outerCenter.y - cy).toFixed(2),
+          r: +Math.hypot(outerEdge.x - outerCenter.x, outerEdge.y - outerCenter.y).toFixed(2)
+        } : null,
+        brassRing: brassCenter ? {
+          dx: +(brassCenter.x - cx).toFixed(2), dy: +(brassCenter.y - cy).toFixed(2),
+          r: +Math.hypot(brassEdge.x - brassCenter.x, brassEdge.y - brassCenter.y).toFixed(2)
+        } : null,
         discRot: discTf.rot,
         wheelRotMod: +wheelRot.toFixed(2),
         discTf: discTf.t,
