@@ -127,13 +127,27 @@ if ($hadState) { Copy-Item $stateFile $stateBak -Force }
 
 function PostJson($path, $obj) {
   $b = if ($obj -is [string]) { $obj } else { $obj | ConvertTo-Json -Compress }
-  try {
-    (Invoke-WebRequest "$api/$path" -Method Post -Headers @{ 'x-dsh-games-dev' = '1' } -Body $enc.GetBytes($b) -ContentType "application/json; charset=utf-8" -UseBasicParsing -TimeoutSec 20).Content | ConvertFrom-Json
-  } catch {
-    throw ("POST /" + $path + " 失败: " + $_.Exception.Message.Split("`n")[0])
+  # 404/405 可能是热重载瞬间路由还没注册好（Cordis 先注销再注册）：等一拍重试，不吞真错误
+  for ($attempt = 0; $attempt -lt 3; $attempt++) {
+    try {
+      return (Invoke-WebRequest "$api/$path" -Method Post -Headers @{ 'x-dsh-games-dev' = '1' } -Body $enc.GetBytes($b) -ContentType "application/json; charset=utf-8" -UseBasicParsing -TimeoutSec 20).Content | ConvertFrom-Json
+    } catch {
+      $code = 0
+      try { $code = [int]$_.Exception.Response.StatusCode.value__ } catch { }
+      if (($code -eq 404 -or $code -eq 405) -and $attempt -lt 2) { Start-Sleep -Milliseconds 1200; continue }
+      throw ("POST /" + $path + " 失败: " + $_.Exception.Message.Split("`n")[0])
+    }
   }
 }
-function GetState { (Invoke-WebRequest "$api/state" -UseBasicParsing -TimeoutSec 10).Content | ConvertFrom-Json }
+function GetState {
+  for ($attempt = 0; $attempt -lt 3; $attempt++) {
+    try { return (Invoke-WebRequest "$api/state" -UseBasicParsing -TimeoutSec 10).Content | ConvertFrom-Json }
+    catch {
+      if ($attempt -lt 2) { Start-Sleep -Milliseconds 800; continue }
+      throw
+    }
+  }
+}
 function PostRaw($path, $rawBody) {
   try {
     $r = Invoke-WebRequest "$api/$path" -Method Post -Headers @{ 'x-dsh-games-dev' = '1' } -Body $enc.GetBytes($rawBody) -ContentType "application/json; charset=utf-8" -UseBasicParsing -TimeoutSec 20
@@ -399,6 +413,12 @@ try {
   $pe4 = PostJson 'meal/eval' @{ at = '18:00'; tokens = 2; issued = @{ day = $today; slots = @('12:00', '17:30') } }
   if ($pe4.plan.tokens -eq 2 -and $pe4.plan.changed -eq $false) { Ok "同一天已发点位幂等（不重复发）" } else { Bad ("幂等 → " + ($pe4.plan | ConvertTo-Json -Compress)) }
   PostJson 'reset' '{}' | Out-Null
+  # 等上一段强制状态动画彻底收尾：moodAnim 是单实例状态机，exiting 期间再进 full 会抢锁
+  $idleDeadline = (Get-Date).AddSeconds(8)
+  do {
+    Start-Sleep -Milliseconds 300
+    $idleProbe = GetState
+  } while ((Get-Date) -lt $idleDeadline -and $idleProbe.debug.moodAnim.phase -ne 'idle')
 
   # ---------- P2 强制状态动画仲裁 ----------
   Write-Host ""
