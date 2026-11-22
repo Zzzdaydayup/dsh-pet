@@ -564,6 +564,59 @@
     var mealLine = all('.spg-mealtext, .spg-mealeta').map(function (e) { return text(e); }).join(' | ');
     check('非饭点不显示时间提示', mealLine.indexOf('20:00') < 0, mealLine);
 
+
+    // ---------- P4 状态徽章 / 昏迷按钮 / 好饱可喂 ----------
+    function moodState(code, label, sat, thi) {
+      window.__state = window.__mkState({ openAt: Date.now() + 900, openPanel: 'canteen', phase: 'idle' });
+      window.__state.canteen.satiety = sat;
+      window.__state.canteen.thirst = thi;
+      window.__state.canteen.mood = { code: code, label: label, forced: code === 'full' || code === 'faint', sinceAt: Date.now() };
+      poke();
+    }
+    deselect();
+    moodState('faint', '昏迷', 10, 50);
+    await wait(3000);
+    var fbadge = one('.spg-mood');
+    check('昏迷：食堂显示状态徽章', !!fbadge && text(fbadge).indexOf('昏迷') >= 0, fbadge ? fbadge.className + ' / ' + text(fbadge) : '无');
+    check('昏迷徽章配色 class', !!fbadge && fbadge.className.indexOf('spg-mood-faint') >= 0, fbadge ? fbadge.className : '无');
+    if (!one('.spg-detail')) { var fsig = all('.spg-sign')[0]; if (fsig) { click(fsig); await wait(400); } }
+    var faintBtn = all('.spg-actions .spg-btn').filter(function (b) { return text(b).indexOf('喂它醒过来') >= 0; })[0];
+    check('昏迷时主按钮文案为「喂它醒过来」', !!faintBtn, faintBtn ? text(faintBtn) : all('.spg-actions .spg-btn').map(text).join('/'));
+    if (faintBtn) {
+      var fBefore = calls('/feed').length;
+      click(faintBtn);
+      await wait(700);
+      check('昏迷按钮仍走 /feed（行为不变）', calls('/feed').length === fBefore + 1, 'calls=' + calls('/feed').length);
+    }
+    // 好饱：允许喂食（不新增任何 mood 拦截）
+    deselect();
+    moodState('full', '好饱', 100, 50);
+    await wait(3000);
+    var fullBadge = one('.spg-mood');
+    check('好饱：徽章为橙色 class', !!fullBadge && fullBadge.className.indexOf('spg-mood-full') >= 0, fullBadge ? fullBadge.className + ' / ' + text(fullBadge) : '无');
+    if (!one('.spg-detail')) { var gsig = all('.spg-sign')[0]; if (gsig) { click(gsig); await wait(400); } }
+    var fullBtn = all('.spg-actions .spg-btn').filter(function (b) { return text(b).indexOf('喂给它') >= 0 && b.disabled !== true; })[0];
+    check('好饱时喂食按钮可用（不拦截）', !!fullBtn, fullBtn ? text(fullBtn) : '无可用按钮');
+    if (fullBtn) {
+      var gBefore = calls('/feed').length;
+      click(fullBtn);
+      await wait(700);
+      check('好饱时点击仍发 /feed', calls('/feed').length === gBefore + 1, 'calls=' + calls('/feed').length);
+    }
+    // ok 不显示徽章
+    deselect();
+    window.__state = window.__mkState({ openAt: Date.now() + 950, openPanel: 'canteen', phase: 'idle' });
+    window.__state.canteen.mood = { code: 'ok', label: '正常', forced: false, sinceAt: Date.now() };
+    poke();
+    await wait(3000);
+    check('正常状态不显示徽章', !one('.spg-mood'));
+    // 番茄钟显示同一个徽章
+    window.__state = window.__mkState({ openAt: Date.now() + 980, openPanel: 'pomodoro', phase: 'focus', endsAt: Date.now() + 600000, remainMs: 600000 });
+    window.__state.canteen.mood = { code: 'thirsty', label: '好渴', forced: false, sinceAt: Date.now() };
+    poke();
+    await wait(3000);
+    check('番茄钟显示同一个状态徽章', !!one('.spg-mood.spg-mood-thirsty'), one('.spg-mood') ? one('.spg-mood').className + ' / ' + text(one('.spg-mood')) : '无');
+
     finish();
   }
 
