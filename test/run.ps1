@@ -357,14 +357,23 @@ try {
   Write-Host "  —— 强制状态动画（moodAnim）——" -ForegroundColor DarkCyan
   PostJson 'reset' '{}' | Out-Null
   PostJson 'grant' @{ key = 'snack.corn'; n = 1; satiety = 95; thirst = 50 } | Out-Null
-  Start-Sleep -Milliseconds 1800
+  # 喂食会占用 2.6~4.2 秒「动作窗口」（状态动画让路），所以轮询等它真的开始，不要死等固定时长
+  $deadline = (Get-Date).AddSeconds(9)
+  do {
+    Start-Sleep -Milliseconds 400
+    $probe = GetState
+  } while ((Get-Date) -lt $deadline -and $probe.debug.moodAnim.phase -eq 'idle')
   $fa1 = GetState
   if ($fa1.debug.moodAnim.code -eq 'full' -and ($fa1.debug.moodAnim.phase -eq 'entering' -or $fa1.debug.moodAnim.phase -eq 'looping')) {
     Ok ("full 触发状态动画（phase=" + $fa1.debug.moodAnim.phase + "）")
   } else {
     Bad ("full 未触发状态动画 → " + ($fa1.debug.moodAnim | ConvertTo-Json -Compress))
   }
-  Start-Sleep -Milliseconds 3200
+  $deadline2 = (Get-Date).AddSeconds(9)
+  do {
+    Start-Sleep -Milliseconds 400
+    $probe2 = GetState
+  } while ((Get-Date) -lt $deadline2 -and $probe2.debug.moodAnim.phase -ne 'looping')
   $fa2 = GetState
   if ($fa2.debug.moodAnim.phase -eq 'looping' -and $fa2.debug.moodAnim.code -eq 'full' -and [string]$fa2.debug.moodAnim.lastClip -like '*状态-好饱-*' -and $fa2.debug.lastAnim.ok -eq $true) {
     Ok ("full 进入段切循环段（lastClip=" + $fa2.debug.moodAnim.lastClip + "）")
