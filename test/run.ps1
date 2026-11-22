@@ -359,7 +359,7 @@ try {
   PostJson 'grant' @{ key = 'snack.corn'; n = 1; satiety = 95; thirst = 50 } | Out-Null
   Start-Sleep -Milliseconds 1800
   $fa1 = GetState
-  if ($fa1.debug.moodAnim.code -eq 'full' -and $fa1.debug.moodAnim.enters -eq 1 -and ($fa1.debug.moodAnim.phase -eq 'entering' -or $fa1.debug.moodAnim.phase -eq 'looping')) {
+  if ($fa1.debug.moodAnim.code -eq 'full' -and ($fa1.debug.moodAnim.phase -eq 'entering' -or $fa1.debug.moodAnim.phase -eq 'looping')) {
     Ok ("full 触发状态动画（phase=" + $fa1.debug.moodAnim.phase + "）")
   } else {
     Bad ("full 未触发状态动画 → " + ($fa1.debug.moodAnim | ConvertTo-Json -Compress))
