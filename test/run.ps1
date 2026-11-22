@@ -227,6 +227,131 @@ try {
   $s2 = PostJson 'settings' @{ quiet = (-not $before); focusSec = 5 }
   $after = (GetState).settings.quiet
   if ($s2.ok -eq $false -and $after -eq $before) { Ok "settings 校验失败时不落状态" } else { Bad ("settings 部分生效：before=" + $before + " after=" + $after + " ok=" + $s2.ok) }
+
+  # ---------- P1 状态判定引擎：表驱动（走 /mood/eval 纯函数探针）----------
+  Write-Host ""
+  Write-Host "  —— 状态判定引擎（mood）——" -ForegroundColor DarkCyan
+  $moodNow = [long]1700000000000
+  $moodLabel = @{
+    faint   = ("" + [char]0x660F + [char]0x8FF7)
+    thirsty = ("" + [char]0x597D + [char]0x6E34)
+    hungry  = ("" + [char]0x597D + [char]0x997F)
+    full    = ("" + [char]0x597D + [char]0x9971)
+    ok      = ("" + [char]0x6B63 + [char]0x5E38)
+  }
+  # 每条用例：s=饱食 t=水分 prev=上次状态 ago=sinceAt 距今毫秒 code/forced=期望
+  $moodCases = @(
+    # 边界：饱食 14/15、39/40、89/90
+    @{ n = '边界 饱食14'; s = 14; t = 50; prev = 'ok'; ago = 0; code = 'faint'; forced = $true },
+    @{ n = '边界 饱食15'; s = 15; t = 50; prev = 'ok'; ago = 0; code = 'hungry'; forced = $false },
+    @{ n = '边界 饱食39'; s = 39; t = 50; prev = 'ok'; ago = 0; code = 'hungry'; forced = $false },
+    @{ n = '边界 饱食40'; s = 40; t = 50; prev = 'ok'; ago = 0; code = 'ok'; forced = $false },
+    @{ n = '边界 饱食89'; s = 89; t = 50; prev = 'ok'; ago = 0; code = 'ok'; forced = $false },
+    @{ n = '边界 饱食90'; s = 90; t = 50; prev = 'ok'; ago = 0; code = 'full'; forced = $true },
+    # 边界：水分 14/15、39/40、89/90
+    @{ n = '边界 水分14'; s = 50; t = 14; prev = 'ok'; ago = 0; code = 'faint'; forced = $true },
+    @{ n = '边界 水分15'; s = 50; t = 15; prev = 'ok'; ago = 0; code = 'thirsty'; forced = $false },
+    @{ n = '边界 水分39'; s = 50; t = 39; prev = 'ok'; ago = 0; code = 'thirsty'; forced = $false },
+    @{ n = '边界 水分40'; s = 50; t = 40; prev = 'ok'; ago = 0; code = 'ok'; forced = $false },
+    @{ n = '边界 水分89'; s = 50; t = 89; prev = 'ok'; ago = 0; code = 'ok'; forced = $false },
+    @{ n = '边界 水分90'; s = 50; t = 90; prev = 'ok'; ago = 0; code = 'ok'; forced = $false },
+    # 优先级
+    @{ n = '优先级 饱95渴35'; s = 95; t = 35; prev = 'ok'; ago = 0; code = 'thirsty'; forced = $false },
+    @{ n = '优先级 饱95渴50'; s = 95; t = 50; prev = 'ok'; ago = 0; code = 'full'; forced = $true },
+    @{ n = '优先级 饱30渴20'; s = 30; t = 20; prev = 'ok'; ago = 0; code = 'thirsty'; forced = $false },
+    @{ n = '优先级 饱30渴50'; s = 30; t = 50; prev = 'ok'; ago = 0; code = 'hungry'; forced = $false },
+    @{ n = '优先级 full+thirsty 饱92渴39'; s = 92; t = 39; prev = 'ok'; ago = 0; code = 'thirsty'; forced = $false },
+    @{ n = '优先级 补水45后 饱92渴45→full'; s = 92; t = 45; prev = 'thirsty'; ago = 31000; code = 'full'; forced = $true },
+    # full 防抖：进入 ≥90 / 退出 <86 / 保持 30s
+    @{ n = '防抖 full 饱88(≥86) 31s'; s = 88; t = 50; prev = 'full'; ago = 31000; code = 'full'; forced = $true },
+    @{ n = '防抖 full 饱85 31s'; s = 85; t = 50; prev = 'full'; ago = 31000; code = 'ok'; forced = $false },
+    @{ n = '防抖 full 饱85 10s'; s = 85; t = 50; prev = 'full'; ago = 10000; code = 'full'; forced = $true },
+    @{ n = '防抖 full 饱95 31s 不重置sinceAt'; s = 95; t = 50; prev = 'full'; ago = 31000; code = 'full'; forced = $true },
+    # hungry 防抖：<40 / ≥44 / 30s
+    @{ n = '防抖 hungry 饱43(<44) 31s'; s = 43; t = 50; prev = 'hungry'; ago = 31000; code = 'hungry'; forced = $false },
+    @{ n = '防抖 hungry 饱44 31s'; s = 44; t = 50; prev = 'hungry'; ago = 31000; code = 'ok'; forced = $false },
+    @{ n = '防抖 hungry 饱50 10s'; s = 50; t = 50; prev = 'hungry'; ago = 10000; code = 'hungry'; forced = $false },
+    @{ n = '防抖 hungry 饱50 31s'; s = 50; t = 50; prev = 'hungry'; ago = 31000; code = 'ok'; forced = $false },
+    # thirsty 防抖：<40 / ≥44 / 30s
+    @{ n = '防抖 thirsty 水43(<44) 31s'; s = 50; t = 43; prev = 'thirsty'; ago = 31000; code = 'thirsty'; forced = $false },
+    @{ n = '防抖 thirsty 水44 31s'; s = 50; t = 44; prev = 'thirsty'; ago = 31000; code = 'ok'; forced = $false },
+    @{ n = '防抖 thirsty 水50 10s'; s = 50; t = 50; prev = 'thirsty'; ago = 10000; code = 'thirsty'; forced = $false },
+    # 昏迷：进入即时；退出 90s + 饱食/水分都 ≥25；保持期内不降级
+    @{ n = '昏迷 饱14渴50'; s = 14; t = 50; prev = 'ok'; ago = 0; code = 'faint'; forced = $true },
+    @{ n = '昏迷 饱14渴14'; s = 14; t = 14; prev = 'ok'; ago = 0; code = 'faint'; forced = $true },
+    @{ n = '昏迷 饱60渴14 仍faint'; s = 60; t = 14; prev = 'faint'; ago = 10000; code = 'faint'; forced = $true },
+    @{ n = '昏迷 保持10s 30/30'; s = 30; t = 30; prev = 'faint'; ago = 10000; code = 'faint'; forced = $true },
+    @{ n = '昏迷 保持31s 30/30（90s未到）'; s = 30; t = 30; prev = 'faint'; ago = 31000; code = 'faint'; forced = $true },
+    @{ n = '昏迷 退出91s 30/30→thirsty'; s = 30; t = 30; prev = 'faint'; ago = 91000; code = 'thirsty'; forced = $false },
+    @{ n = '昏迷 退出91s 30/45→hungry'; s = 30; t = 45; prev = 'faint'; ago = 91000; code = 'hungry'; forced = $false },
+    @{ n = '昏迷 30/45 仅10s→仍faint'; s = 30; t = 45; prev = 'faint'; ago = 10000; code = 'faint'; forced = $true },
+    @{ n = '昏迷 退出91s 但饱24→faint'; s = 24; t = 30; prev = 'faint'; ago = 91000; code = 'faint'; forced = $true },
+    @{ n = '昏迷 退出91s 但水24→faint'; s = 30; t = 24; prev = 'faint'; ago = 91000; code = 'faint'; forced = $true },
+    @{ n = '昏迷 进入即时 渴14（full保持中）'; s = 50; t = 14; prev = 'full'; ago = 0; code = 'faint'; forced = $true },
+    @{ n = '昏迷 进入即时 覆盖thirsty保持'; s = 14; t = 50; prev = 'thirsty'; ago = 5000; code = 'faint'; forced = $true }
+  )
+  foreach ($mc in $moodCases) {
+    $prev = @{ code = $mc.prev; sinceAt = $moodNow - [long]$mc.ago }
+    $mr = PostJson 'mood/eval' @{ satiety = $mc.s; thirst = $mc.t; prev = $prev; now = $moodNow }
+    $m = $mr.mood
+    $expSince = if ($mc.code -eq $mc.prev) { $moodNow - [long]$mc.ago } else { $moodNow }
+    $caseOk = (
+      $mr.ok -eq $true -and
+      $m.code -eq $mc.code -and
+      $m.label -eq $moodLabel[$mc.code] -and
+      $m.forced -eq $mc.forced -and
+      [long]$m.sinceAt -eq $expSince
+    )
+    if ($caseOk) {
+      Ok ("mood " + $mc.n)
+    } else {
+      Bad ("mood " + $mc.n + " → code=" + $m.code + " label=" + $m.label + " forced=" + $m.forced + " sinceAt=" + $m.sinceAt + "（期望 " + $mc.code + " / " + $moodLabel[$mc.code] + " / " + $mc.forced + " / " + $expSince + "）")
+    }
+  }
+
+  # ---------- P1 集成：reset / grant / feed / meal / 存档 ----------
+  $z = PostJson 'reset' '{}'
+  if ($z.canteen.mood.code -eq 'ok' -and $z.canteen.mood.label -eq $moodLabel['ok'] -and $z.canteen.mood.forced -eq $false -and [long]$z.canteen.mood.sinceAt -gt 0) {
+    Ok "canteen.mood 初始 ok（label/forced/sinceAt 齐全）"
+  } else { Bad ("canteen.mood 初始 → " + ($z.canteen.mood | ConvertTo-Json -Compress)) }
+
+  $mFull = PostJson 'grant' @{ key = 'snack.corn'; n = 2; satiety = 95; thirst = 50 }
+  if ($mFull.canteen.mood.code -eq 'full' -and $mFull.canteen.mood.label -eq $moodLabel['full'] -and $mFull.canteen.mood.forced -eq $true) {
+    Ok "grant 后 mood=full（forced=true）"
+  } else { Bad ("grant full → " + ($mFull.canteen.mood | ConvertTo-Json -Compress)) }
+
+  $fullSince = [long]$mFull.canteen.mood.sinceAt
+  $mFull2 = PostJson 'grant' @{ key = 'snack.corn'; n = 1; satiety = 97; thirst = 50 }
+  if ($mFull2.canteen.mood.code -eq 'full' -and [long]$mFull2.canteen.mood.sinceAt -eq $fullSince) {
+    Ok "同状态不重置 sinceAt"
+  } else { Bad ("sinceAt 被重置：" + $fullSince + " → " + $mFull2.canteen.mood.sinceAt) }
+
+  $mHold = PostJson 'grant' @{ key = 'snack.corn'; n = 1; satiety = 85; thirst = 50 }
+  if ($mHold.canteen.mood.code -eq 'full') {
+    Ok "full 最短保持期内降到 85 仍是 full"
+  } else { Bad ("full 保持失败 → " + $mHold.canteen.mood.code) }
+
+  PostJson 'reset' '{}' | Out-Null
+  PostJson 'grant' @{ key = 'snack.rice'; n = 1 } | Out-Null
+  $fedMood = PostJson 'feed' @{ key = 'snack.rice'; mode = 'direct' }
+  if ($fedMood.ok -eq $true -and $fedMood.canteen.mood.code -eq 'full' -and $fedMood.canteen.satiety -ge 90) {
+    Ok "feed 后 canteen.mood 跟随更新（→ full）"
+  } else { Bad ("feed 后 mood → " + ($fedMood.canteen.mood | ConvertTo-Json -Compress) + " satiety=" + $fedMood.canteen.satiety) }
+
+  $snapMood = (GetState).canteen.mood
+  $disk = $null
+  try { $disk = Get-Content $stateFile -Raw -Encoding UTF8 | ConvertFrom-Json } catch { }
+  if ($disk -and $disk.canteen.mood.code -eq $snapMood.code -and [long]$disk.canteen.mood.sinceAt -eq [long]$snapMood.sinceAt) {
+    Ok "mood 已持久化到 sharkpig-games.json"
+  } else { Bad ("存档 mood 不一致：disk=" + ($disk.canteen.mood | ConvertTo-Json -Compress) + " snap=" + ($snapMood | ConvertTo-Json -Compress)) }
+
+  PostJson 'reset' '{}' | Out-Null
+  PostJson 'settings' @{ devUnlimitedWheel = $true } | Out-Null
+  $mealMood = PostJson 'meal' '{}'
+  if ($mealMood.ok -eq $true -and $mealMood.canteen.mood.code -eq 'ok' -and $mealMood.canteen.mood.label -eq $moodLabel['ok'] -and $mealMood.canteen.mood.forced -eq $false) {
+    Ok "meal 响应带完整 canteen.mood"
+  } else { Bad ("meal mood → ok=" + $mealMood.ok + " reason=" + $mealMood.reason + " mood=" + ($mealMood.canteen.mood | ConvertTo-Json -Compress)) }
+
 } catch {
   Bad ("API 测试异常: " + $_.Exception.Message.Split("`n")[0])
 }
