@@ -362,7 +362,7 @@ try {
   do {
     Start-Sleep -Milliseconds 400
     $probe = GetState
-  } while ((Get-Date) -lt $deadline -and $probe.debug.moodAnim.phase -eq 'idle')
+} while ((Get-Date) -lt $deadline -and $probe.debug.moodAnim.phase -ne 'entering' -and $probe.debug.moodAnim.phase -ne 'looping')
   $fa1 = GetState
   if ($fa1.debug.moodAnim.code -eq 'full' -and ($fa1.debug.moodAnim.phase -eq 'entering' -or $fa1.debug.moodAnim.phase -eq 'looping')) {
     Ok ("full 触发状态动画（phase=" + $fa1.debug.moodAnim.phase + "）")
