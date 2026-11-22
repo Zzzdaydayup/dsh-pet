@@ -427,7 +427,41 @@ try {
   PostJson 'reset' '{}' | Out-Null
   Start-Sleep -Milliseconds 1200
 
-
+  # ---------- P3 碎碎念门禁（纯函数探针） ----------
+  Write-Host ""
+  Write-Host "  —— 碎碎念（mutter）——" -ForegroundColor DarkCyan
+  $mgCases = @(
+    @{ n = '好饿 idle 可以说'; b = @{ mood = 'hungry'; phase = 'idle'; hour = 12; recent = 0 }; ok = $true; reason = 'ok' },
+    @{ n = '好渴 idle 可以说'; b = @{ mood = 'thirsty'; phase = 'idle'; hour = 12; recent = 2 }; ok = $true; reason = 'ok' },
+    @{ n = '好饱 不说'; b = @{ mood = 'full'; phase = 'idle'; hour = 12 }; ok = $false; reason = 'mood' },
+    @{ n = '昏迷 不说'; b = @{ mood = 'faint'; phase = 'idle'; hour = 12 }; ok = $false; reason = 'mood' },
+    @{ n = '专注中 不说'; b = @{ mood = 'hungry'; phase = 'focus'; hour = 12 }; ok = $false; reason = 'busy' },
+    @{ n = '勿扰 不说'; b = @{ mood = 'hungry'; phase = 'idle'; dnd = $true; hour = 12 }; ok = $false; reason = 'dnd' },
+    @{ n = '面板开着 不说'; b = @{ mood = 'hungry'; phase = 'idle'; panelOpen = $true; hour = 12 }; ok = $false; reason = 'panel-open' },
+    @{ n = '23 点静默'; b = @{ mood = 'hungry'; phase = 'idle'; hour = 23 }; ok = $false; reason = 'quiet' },
+    @{ n = '凌晨 6 点静默'; b = @{ mood = 'thirsty'; phase = 'idle'; hour = 6 }; ok = $false; reason = 'quiet' },
+    @{ n = '7 点恢复'; b = @{ mood = 'thirsty'; phase = 'idle'; hour = 7 }; ok = $true; reason = 'ok' },
+    @{ n = '每小时上限 3 次'; b = @{ mood = 'hungry'; phase = 'idle'; hour = 12; recent = 3 }; ok = $false; reason = 'hourly-limit' }
+  )
+  foreach ($mg in $mgCases) {
+    $mr = PostJson 'mutter/eval' $mg.b
+    if ($mr.ok -eq $true -and $mr.gate.ok -eq $mg.ok -and $mr.gate.reason -eq $mg.reason) {
+      Ok ("mutter " + $mg.n)
+    } else {
+      Bad ("mutter " + $mg.n + " → " + ($mr.gate | ConvertTo-Json -Compress))
+    }
+  }
+  # 节流状态：好饿时 nextAt 有值、lastMutterAt 为空（12–25 分钟内不该刷屏）
+  PostJson 'reset' '{}' | Out-Null
+  PostJson 'grant' @{ key = 'snack.corn'; n = 1; satiety = 30; thirst = 50 } | Out-Null
+  Start-Sleep -Milliseconds 1200
+  $ms1 = GetState
+  if ($ms1.canteen.mood.code -eq 'hungry' -and $null -ne $ms1.debug.mutter -and [long]$ms1.debug.mutter.nextAt -gt 0 -and $ms1.debug.mutter.hourly -le 3 -and $null -eq $ms1.canteen.lastMutterAt) {
+    Ok "碎碎念节流时钟已就位（好饿且未刷屏）"
+  } else {
+    Bad ("碎碎念节流 → mood=" + $ms1.canteen.mood.code + " mutter=" + ($ms1.debug.mutter | ConvertTo-Json -Compress) + " lastMutterAt=" + $ms1.canteen.lastMutterAt)
+  }
+  PostJson 'reset' '{}' | Out-Null
 
 } catch {
   Bad ("API 测试异常: " + $_.Exception.Message.Split("`n")[0])
