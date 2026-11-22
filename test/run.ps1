@@ -352,6 +352,83 @@ try {
     Ok "meal 响应带完整 canteen.mood"
   } else { Bad ("meal mood → ok=" + $mealMood.ok + " reason=" + $mealMood.reason + " mood=" + ($mealMood.canteen.mood | ConvertTo-Json -Compress)) }
 
+  # ---------- P2 强制状态动画仲裁 ----------
+  Write-Host ""
+  Write-Host "  —— 强制状态动画（moodAnim）——" -ForegroundColor DarkCyan
+  PostJson 'reset' '{}' | Out-Null
+  PostJson 'grant' @{ key = 'snack.corn'; n = 1; satiety = 95; thirst = 50 } | Out-Null
+  Start-Sleep -Milliseconds 1800
+  $fa1 = GetState
+  if ($fa1.debug.moodAnim.code -eq 'full' -and $fa1.debug.moodAnim.enters -eq 1 -and ($fa1.debug.moodAnim.phase -eq 'entering' -or $fa1.debug.moodAnim.phase -eq 'looping')) {
+    Ok ("full 触发状态动画（phase=" + $fa1.debug.moodAnim.phase + "）")
+  } else {
+    Bad ("full 未触发状态动画 → " + ($fa1.debug.moodAnim | ConvertTo-Json -Compress))
+  }
+  Start-Sleep -Milliseconds 3200
+  $fa2 = GetState
+  if ($fa2.debug.moodAnim.phase -eq 'looping' -and $fa2.debug.moodAnim.code -eq 'full' -and [string]$fa2.debug.moodAnim.lastClip -like '*状态-好饱-*' -and $fa2.debug.lastAnim.ok -eq $true) {
+    Ok ("full 进入段切循环段（lastClip=" + $fa2.debug.moodAnim.lastClip + "）")
+  } else {
+    Bad ("full 未切循环 → " + ($fa2.debug.moodAnim | ConvertTo-Json -Compress) + " lastAnim=" + ($fa2.debug.lastAnim | ConvertTo-Json -Compress))
+  }
+  $entersBefore = [int]$fa2.debug.moodAnim.enters
+  PostJson 'grant' @{ key = 'snack.corn'; n = 1; satiety = 97; thirst = 50 } | Out-Null
+  Start-Sleep -Milliseconds 1600
+  $fa3 = GetState
+  if ([int]$fa3.debug.moodAnim.enters -eq $entersBefore -and $fa3.debug.moodAnim.phase -eq 'looping') {
+    Ok "同一状态反复 tick 幂等（不重复播进入段）"
+  } else {
+    Bad ("幂等失败 → enters " + $entersBefore + " → " + $fa3.debug.moodAnim.enters + " phase=" + $fa3.debug.moodAnim.phase)
+  }
+  # 好饱仍可喂：强制状态期间只结算数值，不让进食动画抢姿态
+  $ff = PostJson 'feed' @{ key = 'snack.corn'; mode = 'direct' }
+  if ($ff.ok -eq $true -and $ff.quick -eq $true -and $ff.canteen.mood.code -eq 'full') {
+    Ok "好饱允许喂食，且强制状态期间走快速投喂（不抢姿态）"
+  } else {
+    Bad ("好饱喂食 → ok=" + $ff.ok + " quick=" + $ff.quick + " mood=" + $ff.canteen.mood.code)
+  }
+  # 强制状态 + 专注：站岗不能抢；计时照常
+  PostJson 'start' @{ focusSec = 60 } | Out-Null
+  Start-Sleep -Milliseconds 2600
+  $fa4 = GetState
+  if ($fa4.phase -eq 'focus' -and $fa4.debug.moodAnim.code -eq 'full' -and [string]$fa4.debug.moodAnim.lastClip -notlike '*番茄钟*') {
+    Ok "强制状态期间站岗动画不抢（专注计时照常）"
+  } else {
+    Bad ("站岗抢动画 → phase=" + $fa4.phase + " clip=" + $fa4.debug.moodAnim.lastClip + " moodAnim=" + ($fa4.debug.moodAnim | ConvertTo-Json -Compress))
+  }
+  PostJson 'abandon' '{}' | Out-Null
+  Start-Sleep -Milliseconds 500
+  # 状态变化：播退出段，4 秒后回 idle 并解锁
+  PostJson 'reset' '{}' | Out-Null
+  Start-Sleep -Milliseconds 1600
+  $fx1 = GetState
+  if ($fx1.debug.moodAnim.phase -eq 'exiting' -and $fx1.debug.moodAnim.code -eq 'full') {
+    Ok "状态变化播退出段（exiting）"
+  } else {
+    Bad ("未播退出段 → " + ($fx1.debug.moodAnim | ConvertTo-Json -Compress))
+  }
+  Start-Sleep -Milliseconds 4200
+  $fx2 = GetState
+  if ($fx2.debug.moodAnim.phase -eq 'idle' -and $null -eq $fx2.debug.moodAnim.code -and $fx2.debug.locked -eq $false) {
+    Ok "退出段播完回 idle 并释放锁"
+  } else {
+    Bad ("退出未收尾 → " + ($fx2.debug.moodAnim | ConvertTo-Json -Compress) + " locked=" + $fx2.debug.locked)
+  }
+  # 昏迷：进入即时
+  PostJson 'reset' '{}' | Out-Null
+  PostJson 'grant' @{ key = 'snack.corn'; n = 1; satiety = 10; thirst = 50 } | Out-Null
+  Start-Sleep -Milliseconds 1800
+  $fn1 = GetState
+  if ($fn1.canteen.mood.code -eq 'faint' -and $fn1.debug.moodAnim.code -eq 'faint' -and ($fn1.debug.moodAnim.phase -eq 'entering' -or $fn1.debug.moodAnim.phase -eq 'looping')) {
+    Ok "faint 触发昏迷状态动画"
+  } else {
+    Bad ("faint 动画 → mood=" + $fn1.canteen.mood.code + " anim=" + ($fn1.debug.moodAnim | ConvertTo-Json -Compress))
+  }
+  PostJson 'reset' '{}' | Out-Null
+  Start-Sleep -Milliseconds 1200
+
+
+
 } catch {
   Bad ("API 测试异常: " + $_.Exception.Message.Split("`n")[0])
 }
