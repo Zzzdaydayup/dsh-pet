@@ -4,6 +4,8 @@
   [string]$Out = '',
   [int]$W = 560,
   [int]$H = 820,
+  [int]$Tokens = -1,
+  [switch]$Wheel,
   [int]$Tries = 3
 )
 # 可靠截图：清残留 → 唯一 profile → 缓存破坏参数 → 校验文件确实更新
@@ -28,7 +30,7 @@ New-Item -ItemType Directory -Path $outDir -Force | Out-Null
 Copy-Item (Join-Path $root 'lib\client.js') (Join-Path $root 'test\harness\client.js') -Force
 
 $harness = Join-Path $root 'test\harness\shot.html'
-$url = ('file:///' + ($harness -replace '\\', '/')) + "?panel=$Panel&theme=$Theme&cb=" + [DateTimeOffset]::Now.ToUnixTimeMilliseconds()
+$url = ('file:///' + ($harness -replace '\\', '/')) + "?panel=$Panel&theme=$Theme&tokens=$Tokens&wheel=$([int]$Wheel.IsPresent)&cb=" + [DateTimeOffset]::Now.ToUnixTimeMilliseconds()
 
 for ($i = 1; $i -le $Tries; $i++) {
   # 清掉无头 Chrome，避免 profile 锁 / 进程堆积

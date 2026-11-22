@@ -47,9 +47,10 @@ $harnessUrl = 'file:///' + ($harness -replace '\\', '/') + '/index.html'
 $api = "http://127.0.0.1:3080/sharkpig-games"
 $enc = [Text.Encoding]::UTF8
 $fail = 0
+$script:okCount = 0
 
 function Section($t) { Write-Host "`n=== $t ===" -ForegroundColor Cyan }
-function Ok($t) { Write-Host ("  PASS  " + $t) -ForegroundColor Green }
+function Ok($t) { Write-Host ("  PASS  " + $t) -ForegroundColor Green; $script:okCount++ }
 function Bad($t) { Write-Host ("  FAIL  " + $t) -ForegroundColor Red; $script:fail++ }
 
 # ---------------- 1. 语法 ----------------
@@ -94,7 +95,7 @@ if (-not $m.Success) {
   $fails = $lines | Where-Object { $_ -match '^FAIL' }
   Write-Host ("  断言通过 " + $passCount + " 项")
   foreach ($line in $fails) { Bad $line }
-  if ($passCount -lt 95) { Bad ("harness 断言数不足：" + $passCount + " / 95（可能被中断）") }
+  if ($passCount -lt 100) { Bad ("harness 断言数不足：" + $passCount + " / 100（可能被中断）") }
   elseif ($passCount -eq 0) { Bad "harness 没有产出断言（页面脚本可能报错）" }
   elseif (-not $fails) { Ok "全部断言通过" }
   $errLines = ($lines | Where-Object { $_ -match '^\[' })
@@ -104,6 +105,7 @@ if (-not $m.Success) {
 
 # ---------------- 3. 宿主 API 冒烟 ----------------
 Section "宿主 API"
+$script:okCount = 0
 if ($Reload) { Invoke-PluginReload }
 
 # 等插件路由真正就绪（重载后路由注册有延迟；不等就会 405，整段被 catch 吞掉）
@@ -185,13 +187,10 @@ try {
   $fed = PostJson 'feed' @{ key = 'snack.corn'; mode = 'direct' }
   if ($fed.ok -and $fed.canteen.satiety -gt $satiety0) { Ok "喂食生效" } else { Bad "喂食未生效" }
 
+  # 饭票机制：只看票数，不再有"饭点窗口 / 每天各一次"
+  PostJson 'meal/token' @{ n = 0 } | Out-Null
   $rm = PostJson 'meal' '{}'
-  $expectReason = if ((Get-Date).Hour -eq 12 -or (Get-Date).Hour -eq 18 -or ((Get-Date).Hour -eq 13 -and (Get-Date).Minute -lt 30) -or ((Get-Date).Hour -eq 19 -and (Get-Date).Minute -lt 30)) { 'claimed-or-ok' } else { 'not-meal-time' }
-  $mealOk = $false
-  if ($rm.ok -eq $true) { $mealOk = $true }
-  elseif ($rm.reason -eq 'claimed') { $mealOk = $true }
-  elseif ($rm.reason -eq 'not-meal-time' -and $expectReason -eq 'not-meal-time') { $mealOk = $true }
-  if ($mealOk) { Ok ("领饭接口（" + ($(if ($rm.ok) { 'ok' } else { $rm.reason })) + "，预期 " + $expectReason + "）") } else { Bad ("领饭接口 → " + $rm.reason + "，预期 " + $expectReason) }
+  if ($rm.ok -eq $false -and $rm.reason -eq 'no-token') { Ok "无票转盘被拒（no-token）" } else { Bad ("无票转盘 → ok=" + $rm.ok + " reason=" + $rm.reason) }
 
   $st = GetState
   $neg = ($st.inventory.PSObject.Properties | Where-Object { $_.Value -lt 0 }).Count
@@ -352,6 +351,55 @@ try {
     Ok "meal 响应带完整 canteen.mood"
   } else { Bad ("meal mood → ok=" + $mealMood.ok + " reason=" + $mealMood.reason + " mood=" + ($mealMood.canteen.mood | ConvertTo-Json -Compress)) }
 
+  # ---------- P1.5 饭票：定时自动发放（可累计 2 张）+ 转盘消耗 ----------
+  Write-Host ""
+  Write-Host "  —— 饭票（meal tokens）——" -ForegroundColor DarkCyan
+  $z = PostJson 'reset' '{}'
+  $meal0 = $z.canteen.meal
+  if ($meal0.tokens -eq 0 -and $meal0.max -eq 2 -and ($meal0.issueAt -contains '12:00') -and ($meal0.issueAt -contains '17:30')) {
+    Ok "饭票初始 0 张（上限 2，默认 12:00/17:30）"
+  } else { Bad ("饭票初始 → " + ($meal0 | ConvertTo-Json -Compress)) }
+  if ([long]$meal0.nextAt -gt 0) { Ok "nextAt 给出下一次发票时间戳" } else { Bad ("nextAt 无效 → " + $meal0.nextAt) }
+
+  $t1 = PostJson 'meal/token' @{ n = 1 }
+  if ($t1.canteen.meal.tokens -eq 1) { Ok "dev 给 1 张票" } else { Bad ("dev 给 1 张 → " + $t1.canteen.meal.tokens) }
+  $m1 = PostJson 'meal' '{}'
+  if ($m1.ok -eq $true -and $m1.canteen.meal.tokens -eq 0) { Ok "有票转盘成功并扣 1 张（1 → 0）" } else { Bad ("有票转盘 → ok=" + $m1.ok + " tokens=" + $m1.canteen.meal.tokens) }
+  $m2 = PostJson 'meal' '{}'
+  if ($m2.ok -eq $false -and $m2.reason -eq 'no-token' -and $m2.canteen.meal.tokens -eq 0) { Ok "票用完后再次转盘被拒（no-token）" } else { Bad ("无票再转 → ok=" + $m2.ok + " reason=" + $m2.reason + " tokens=" + $m2.canteen.meal.tokens) }
+
+  $t3 = PostJson 'meal/token' @{ n = 3 }
+  if ($t3.canteen.meal.tokens -eq 2) { Ok "饭票上限 2（给 3 张只保留 2）" } else { Bad ("上限 → " + $t3.canteen.meal.tokens) }
+  $d1 = PostJson 'meal' '{}'
+  $d2 = PostJson 'meal' '{}'
+  $d3 = PostJson 'meal' '{}'
+  if ($d1.ok -eq $true -and $d2.ok -eq $true -and $d3.ok -eq $false -and $d3.reason -eq 'no-token' -and $d3.canteen.meal.tokens -eq 0) {
+    Ok "2 张票可连转 2 次，第 3 次被拒"
+  } else { Bad ("连转 → " + $d1.ok + "/" + $d2.ok + "/" + $d3.ok + " reason=" + $d3.reason) }
+
+  # devUnlimitedWheel：无票也能转、不扣票
+  PostJson 'reset' '{}' | Out-Null
+  PostJson 'settings' @{ devUnlimitedWheel = $true } | Out-Null
+  PostJson 'meal/token' @{ n = 0 } | Out-Null
+  $mu = PostJson 'meal' '{}'
+  if ($mu.ok -eq $true -and $mu.canteen.meal.tokens -eq 0) { Ok "devUnlimitedWheel 无票也能转（不扣票）" } else { Bad ("devUnlimited 无票 → ok=" + $mu.ok + " tokens=" + $mu.canteen.meal.tokens) }
+  PostJson 'settings' @{ devUnlimitedWheel = $false } | Out-Null
+
+  # 发放计划纯函数探针：跨天只补当天 / 到点补发 / 上限记点位 / 幂等
+  $today = (Get-Date).ToString('yyyy-MM-dd')
+  $yday = (Get-Date).AddDays(-1).ToString('yyyy-MM-dd')
+  $pe1 = PostJson 'meal/eval' @{ at = '15:00'; tokens = 0; issued = @{ day = $yday; slots = @('12:00', '17:30') } }
+  if ($pe1.plan.tokens -eq 1 -and $pe1.plan.slots.Count -eq 1 -and $pe1.plan.slots[0] -eq '12:00' -and $pe1.plan.day -eq $today) {
+    Ok "跨天只补当天已过的点（15:00 → 1 张，仅 12:00）"
+  } else { Bad ("跨天补发 → " + ($pe1.plan | ConvertTo-Json -Compress)) }
+  $pe2 = PostJson 'meal/eval' @{ at = '18:00'; tokens = 1; issued = @{ day = $today; slots = @('12:00') } }
+  if ($pe2.plan.tokens -eq 2 -and $pe2.plan.slots.Count -eq 2) { Ok "到 17:30 再补 1 张（1 → 2）" } else { Bad ("到点补发 → " + ($pe2.plan | ConvertTo-Json -Compress)) }
+  $pe3 = PostJson 'meal/eval' @{ at = '18:00'; tokens = 2; issued = @{ day = $today; slots = @('12:00') } }
+  if ($pe3.plan.tokens -eq 2 -and $pe3.plan.slots.Count -eq 2) { Ok "上限 2 张仍记录点位（不累积）" } else { Bad ("上限记点位 → " + ($pe3.plan | ConvertTo-Json -Compress)) }
+  $pe4 = PostJson 'meal/eval' @{ at = '18:00'; tokens = 2; issued = @{ day = $today; slots = @('12:00', '17:30') } }
+  if ($pe4.plan.tokens -eq 2 -and $pe4.plan.changed -eq $false) { Ok "同一天已发点位幂等（不重复发）" } else { Bad ("幂等 → " + ($pe4.plan | ConvertTo-Json -Compress)) }
+  PostJson 'reset' '{}' | Out-Null
+
   # ---------- P2 强制状态动画仲裁 ----------
   Write-Host ""
   Write-Host "  —— 强制状态动画（moodAnim）——" -ForegroundColor DarkCyan
@@ -483,5 +531,6 @@ if ($hadState -and (Test-Path $stateBak)) {
   try { PostJson 'reload' '{}' | Out-Null } catch { }
   Write-Host "  已恢复测试前的存档（并让插件重新读盘）" -ForegroundColor DarkGray
 }
+if ($okCount -lt 90) { Bad ("宿主断言数不足：" + $okCount + " / 90（可能被中断）") } else { Write-Host ("  宿主断言通过 " + $okCount + " 项") -ForegroundColor DarkGray }
 Write-Host ""
 if ($fail -eq 0) { Write-Host "===== 全部通过 =====" -ForegroundColor Green } else { Write-Host ("===== " + $fail + " 项失败 =====") -ForegroundColor Red; exit 1 }

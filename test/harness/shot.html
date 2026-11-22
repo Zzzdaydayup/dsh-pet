@@ -38,16 +38,22 @@
   };
   const WHEEL = ['snack.corn','snack.jianbing','snack.noodle','snack.chips','snack.rice','snack.chicken','snack.hotpot','drink.water','drink.tea','drink.mangopomelo','drink.chagee','drink.luckin'];
 
+  function __nextNoon() {
+    var d = new Date();
+    d.setHours(12, 0, 0, 0);
+    if (d.getTime() <= Date.now()) d.setDate(d.getDate() + 1);
+    return d.getTime();
+  }
   window.__mkState = (over) => Object.assign({
     ok: true, phase: 'idle', endsAt: 0, remainMs: 0, totalMs: 1500000,
     roundsToday: 2, focusTotalSec: 3000, focusSec: 1500,
-    settings: { focusSec: 1500, shortBreakSec: 300, longBreakSec: 900, longEvery: 4, lockPet: true, mealSlots: [{ start: '11:30', end: '14:30' }, { start: '16:30', end: '20:30' }] },
+    settings: { focusSec: 1500, shortBreakSec: 300, longBreakSec: 900, longEvery: 4, lockPet: true, mealIssueAt: ['12:00', '17:30'] },
     inventory: Object.fromEntries(Object.keys(CATALOG).map((k, i) => [k, (i % 3) + 1])),
     openAt: 0, openPanel: 'pomodoro',
     canteen: {
       satiety: 72, thirst: 48, lastDecayAt: Date.now(),
       decayMin: { satiety: 15, thirst: 15 }, begBelow: 35, fullGuard: 95, hungerShift: 0,
-      gift: { meal: null, mealClaimed: false, wheel: WHEEL },
+      meal: { tokens: 0, max: 2, nextAt: __nextNoon(), issueAt: ['12:00', '17:30'], wheel: WHEEL },
     },
     selftestAt: 0, lastPos: { x: 0.6, y: 0.5, at: Date.now() },
     selftest: null, debug: { lock: null, lastPostAt: 0, lastAnim: null },
@@ -110,7 +116,9 @@
   if (/[?&]wheel=1/.test(location.search)) { window.__wantWheel = true; }
   var pm = location.search.match(/[?&]prize=([^&]+)/);
   if (pm) { window.__forcePrize = decodeURIComponent(pm[1]); }
-  window.__state.canteen.gift.meal = q.get('meal') === '1' ? 'lunch' : null;
+  window.__state.canteen.meal.tokens = q.get('meal') === '1' ? 1 : 0;
+  var tokensQ = q.get('tokens');
+  if (tokensQ !== null && Number(tokensQ) >= 0) window.__state.canteen.meal.tokens = Math.min(2, Math.round(Number(tokensQ) || 0));
 
   window.fetch = (url, opts) => {
     const method = (opts && opts.method) || 'GET';

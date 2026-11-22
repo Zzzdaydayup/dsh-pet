@@ -8,6 +8,7 @@ node_modules/
 # 测试产物（run.ps1 每次生成）
 test/harness/client.js
 test/harness/_*
+test/out/
 
 # 系统
 .DS_Store

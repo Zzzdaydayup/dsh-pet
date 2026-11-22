@@ -86,8 +86,9 @@
     check('稀有度 class 齐全',
       all('.spg-sign.rare, .spg-sign.epic, .spg-sign.legendary').length > 0,
       'rare=' + all('.spg-sign.rare').length + ' epic=' + all('.spg-sign.epic').length + ' legendary=' + all('.spg-sign.legendary').length);
-    check('非饭点不占位（无领饭行）', !one('.spg-mealrow'), one('.spg-mealrow') ? text(one('.spg-mealrow')) : 'ok');
-    check('未选中时按钮栏隐藏', all('.spg-actions').length === 0, String(all('.spg-actions').length));
+    var noTokenBtn = all('.spg-actions .spg-btn')[0];
+    check('无票时主按钮不可点', !!noTokenBtn && noTokenBtn.disabled === true, noTokenBtn ? text(noTokenBtn) : '无');
+    check('无票提示含发放时间（12:00/17:30）', !!noTokenBtn && (text(noTokenBtn).indexOf('12:00') >= 0 || text(noTokenBtn).indexOf('17:30') >= 0), noTokenBtn ? text(noTokenBtn) : '无');
 
     // ---------- 选中 ----------
     click(all('.spg-sign')[0]);
@@ -110,35 +111,47 @@
       check('喂食显示实际增量', text(one('.spg-toastfixed')).indexOf('+') >= 0, 'toast=' + text(one('.spg-toastfixed')) + ' calls=' + JSON.stringify(window.__calls.slice(-1)));
     }
 
-    // ---------- 转盘：非饭点 ----------
+    // ---------- 饭票：0 张 ----------
+    deselect();
     window.__state = window.__mkState({ openAt: Date.now() + 10, openPanel: 'canteen' });
+    window.__state.canteen.meal.tokens = 0;
     poke();
     await wait(1400);
     check('面板重新打开', !!one('.spg'));
-    var mealRow = one('.spg-mealrow');
-    if (mealRow) {
-      var mealLabel = text(one('.spg-mealtext') || mealRow);
-      check('非饭点时不可点（纯文字行）', !one('.spg-mealrow button'), mealLabel);
-      check('非饭点时直接写倒计时', mealLabel.indexOf('还有') >= 0, mealLabel);
-      click(mealRow);
+    var zeroBtn = all('.spg-actions .spg-btn')[0];
+    check('0 张票：主按钮不可点', !!zeroBtn && zeroBtn.disabled === true, zeroBtn ? text(zeroBtn) : '无');
+    check('0 张票：提示写下一次发放时间', !!zeroBtn && (text(zeroBtn).indexOf('12:00') >= 0 || text(zeroBtn).indexOf('17:30') >= 0), zeroBtn ? text(zeroBtn) : '无');
+    if (zeroBtn) {
+      click(zeroBtn);
       await wait(300);
-      check('非饭点点不开转盘', !one('.spg-wheelring'));
-    } else {
-      check('非饭点不显示领饭行', !one('.spg-mealrow'));
+      check('0 张票点不开转盘', !one('.spg-wheelring'));
     }
 
-    // ---------- 转盘：饭点转一次 ----------
+    // ---------- devUnlimitedWheel：无票也能转、不显示票数 ----------
+    deselect();
+    window.__state = window.__mkState({ openAt: Date.now() + 15, openPanel: 'canteen' });
+    window.__state.settings.devUnlimitedWheel = true;
+    window.__state.canteen.meal.tokens = 0;
+    poke();
+    await wait(2800);
+    var devBtn = all('.spg-actions .spg-btn').filter(function (b) { return text(b).indexOf('转盘') >= 0; })[0];
+    check('devUnlimitedWheel 无票按钮仍可用', !!devBtn && devBtn.disabled === false, devBtn ? text(devBtn) : '无');
+    check('devUnlimitedWheel 不显示票数限制', !!devBtn && text(devBtn).indexOf('×') < 0, devBtn ? text(devBtn) : '无');
+
+    // ---------- 转盘：1 张票转一次 ----------
+    deselect();
     window.__state = window.__mkState({ openAt: Date.now() + 20, openPanel: 'canteen' });
-    window.__state.canteen.gift = { meal: 'lunch', mealOpen: true, mealClaimed: false, wheel: WHEEL };
-    deselect();   // 先取消选中，底部才会出现「领饭」而不是「喂给它」
+    window.__state.canteen.meal.tokens = 1;
     poke();
     await wait(3000);
-    var mealBtn = all('.spg-actions .spg-btn').filter(function (b) { return text(b).indexOf('领') >= 0; })[0];
+    var mealBtn = all('.spg-actions .spg-btn').filter(function (b) { return text(b).indexOf('转盘') >= 0; })[0];
+    check('有票时按钮文案含 ×N', !!mealBtn && text(mealBtn).indexOf('×1') >= 0, mealBtn ? text(mealBtn) : '无');
     if (mealBtn) {
       click(mealBtn);
       await wait(300);
       var hub = one('.spg-hub');
-      check('饭点时中心按钮可用', !!hub && hub.disabled === false, hub ? 'disabled=' + hub.disabled : '无');
+      check('有票时中心按钮可用', !!hub && hub.disabled === false, hub ? 'disabled=' + hub.disabled : '无');
+      check('转盘面板显示剩余饭票', text(one('.spg-wheelfoot') || document.body).indexOf('还有 1 张饭票') >= 0, text(one('.spg-wheelfoot')));
 
       // ---------- 转盘几何：图标必须落在扇区中线、同一半径、正向，且与 SVG 盘面同心 ----------
       var ring = one('.spg-wheelring');
@@ -210,6 +223,7 @@
         if (pzClose) { click(pzClose); await wait(300); }
         else if (one('.spg-wheelclose')) { click(one('.spg-wheelclose')); await wait(300); }
         check('点收下后转盘还在（只关弹窗）', !!one('.spg-wheelring') && !one('.spg-prize'), 'ring=' + !!one('.spg-wheelring') + ' prize=' + !!one('.spg-prize'));
+        check('转完票数扣除（还有 0 张）', text(one('.spg-wheelfoot') || document.body).indexOf('还有 0 张饭票') >= 0, text(one('.spg-wheelfoot')));
       }
     } else {
       fail('饭点状态下的领饭按钮');
@@ -300,7 +314,7 @@
     window.__state.canteen.thirst = 0;
     await wait(2800);
     check('0 值进度条不报错', all('.spg-fill').length === 2);
-    check('未选中时没有喂食按钮', all('.spg-actions').length === 0, String(all('.spg-actions').length));
+    check('未选中时只剩转盘入口（无喂食按钮）', all('.spg-actions .spg-btn').length === 1 && !all('.spg-actions .spg-btn').some(function (b) { return text(b).indexOf('喂给它') >= 0; }), String(all('.spg-actions .spg-btn').length));
     if (false) check('喂给它按钮被禁用', (all('.spg-actions .spg-btn')[0] || {}).disabled === true);
 
     // ---------- 脏数据 ----------
@@ -325,12 +339,14 @@
     petEl.style.top = '420px';
 
 
-    // ---------- 饭点倒计时文案 ----------
+    // ---------- 无票倒计时文案 ----------
+    deselect();
     window.__state = window.__mkState({ openAt: Date.now() + 180, openPanel: 'canteen' });
+    window.__state.canteen.meal.tokens = 0;
     poke();
-    window.__state.canteen.gift = { meal: null, mealClaimed: false, wheel: WHEEL };
     await wait(2800);
-    check('非饭点不渲染领饭行', !one('.spg-mealrow'), one('.spg-mealrow') ? text(one('.spg-mealrow')) : 'ok');
+    var chipBtn = all('.spg-actions .spg-btn')[0];
+    check('无票时按钮提示含倒计时', !!chipBtn && text(chipBtn).indexOf('还有') >= 0 && (text(chipBtn).indexOf('12:00') >= 0 || text(chipBtn).indexOf('17:30') >= 0), chipBtn ? text(chipBtn) : '无');
 
     // ---------- 关闭后重开：转盘不应自动展开 ----------
     if (one('.spg-close')) {
@@ -347,7 +363,7 @@
     // ---------- 脏 canteen：缺字段不崩 ----------
     window.__state = window.__mkState({ openAt: Date.now() + 220, openPanel: 'canteen' });
     poke();
-    window.__state.canteen = { satiety: undefined, thirst: undefined, gift: { wheel: WHEEL } };
+    window.__state.canteen = { satiety: undefined, thirst: undefined, meal: { wheel: WHEEL } };
     await wait(2800);
     check('canteen 缺字段仍渲染', !!one('.spg'));
     check('缺字段不显示 NaN', text(one('.spg')).indexOf('NaN') < 0, text(one('.spg')).slice(0, 40));
@@ -422,7 +438,7 @@
     if (one('.spg-close')) { click(one('.spg-close')); await wait(300); }
     window.__state = window.__mkState({ openAt: 0, openPanel: 'pomodoro', phase: 'idle' });
     poke();
-    window.__state.canteen.gift = { meal: 'lunch', mealOpen: true, mealClaimed: false, wheel: WHEEL };
+    window.__state.canteen.meal.tokens = 1;
     deselect();   // 先取消选中，底部才会出现「领饭」而不是「喂给它」
     poke();
     await wait(2800);
@@ -555,14 +571,16 @@
     check('最小字号不低于 10px', fs2 >= 10, String(fs2));
 
 
-    // ---------- 饭点提示跟随 settings（原来写死 11:30 / 17:30）----------
+    // ---------- 木牌跟随 settings.mealIssueAt ----------
     window.__state = window.__mkState({ openAt: Date.now() + 800, openPanel: 'canteen', phase: 'idle' });
-    window.__state.settings.mealSlots = [{ start: '08:00', end: '09:00' }, { start: '20:00', end: '21:00' }];
-    window.__state.canteen.gift = { meal: null, mealOpen: false, mealClaimed: false, wheel: [] };
+    window.__state.settings.mealIssueAt = ['08:00', '20:00'];
+    window.__state.canteen.meal.issueAt = ['08:00', '20:00'];
+    window.__state.canteen.meal.tokens = 0;
+    deselect();
     poke();
     await wait(2800);
-    var mealLine = all('.spg-mealtext, .spg-mealeta').map(function (e) { return text(e); }).join(' | ');
-    check('非饭点不显示时间提示', mealLine.indexOf('20:00') < 0, mealLine);
+    var mealLine = text(one('.spg-meal-sign'));
+    check('木牌显示发放时间点（跟随 mealIssueAt）', mealLine.indexOf('08:00') >= 0 && mealLine.indexOf('20:00') >= 0, mealLine);
 
 
     // ---------- P4 状态徽章 / 昏迷按钮 / 好饱可喂 ----------
