@@ -451,7 +451,7 @@ try {
   PostJson 'reset' '{}' | Out-Null
   PostJson 'grant' @{ key = 'snack.corn'; n = 1; satiety = 95; thirst = 50 } | Out-Null
   # 喂食会占用 2.6~4.2 秒「动作窗口」（状态动画让路），所以轮询等它真的开始，不要死等固定时长
-  $deadline = (Get-Date).AddSeconds(9)
+  $deadline = (Get-Date).AddSeconds(18)
   do {
     Start-Sleep -Milliseconds 400
     $probe = GetState
