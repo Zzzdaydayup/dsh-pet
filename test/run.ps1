@@ -491,10 +491,14 @@ try {
   } else {
     Bad ("退出未收尾 → " + ($fx2.debug.moodAnim | ConvertTo-Json -Compress) + " locked=" + $fx2.debug.locked)
   }
-  # 昏迷：进入即时
+  # 昏迷：进入即时（轮询等动画真的开始，别用固定 1.8s 赌时序）
   PostJson 'reset' '{}' | Out-Null
   PostJson 'grant' @{ key = 'snack.corn'; n = 1; satiety = 10; thirst = 50 } | Out-Null
-  Start-Sleep -Milliseconds 1800
+  $deadlineF = (Get-Date).AddSeconds(6)
+  do {
+    Start-Sleep -Milliseconds 250
+    $fnProbe = GetState
+  } while ((Get-Date) -lt $deadlineF -and -not ($fnProbe.canteen.mood.code -eq 'faint' -and $fnProbe.debug.moodAnim.code -eq 'faint' -and ($fnProbe.debug.moodAnim.phase -eq 'entering' -or $fnProbe.debug.moodAnim.phase -eq 'looping')))
   $fn1 = GetState
   if ($fn1.canteen.mood.code -eq 'faint' -and $fn1.debug.moodAnim.code -eq 'faint' -and ($fn1.debug.moodAnim.phase -eq 'entering' -or $fn1.debug.moodAnim.phase -eq 'looping')) {
     Ok "faint 触发昏迷状态动画"
