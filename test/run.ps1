@@ -125,6 +125,31 @@ $stateBak = $stateFile + ".bak"
 $hadState = Test-Path $stateFile
 if ($hadState) { Copy-Item $stateFile $stateBak -Force }
 
+$hardBak = Join-Path $PSScriptRoot "out\_usersave-before-test.json"
+if ($hadState) {
+  New-Item -ItemType Directory -Force -Path (Split-Path $hardBak) | Out-Null
+  Copy-Item $stateFile $hardBak -Force
+}
+
+# 存档指纹：解锁种类 / 库存件数 / 签到天数 —— 测试后用来核对有没有被污染
+function Get-SaveFingerprint([string]$path) {
+  if (-not (Test-Path $path)) { return "missing" }
+  try {
+    $j = Get-Content $path -Raw -Encoding UTF8 | ConvertFrom-Json
+    $kinds = 0; $sum = 0
+    if ($j.inventory) {
+      foreach ($p in $j.inventory.PSObject.Properties) {
+        if ([int]$p.Value -gt 0) { $kinds++; $sum += [int]$p.Value }
+      }
+    }
+    $unlocked = if ($j.unlocked) { ($j.unlocked.PSObject.Properties | Measure-Object).Count } else { 0 }
+    $streak = if ($j.streak) { [int]$j.streak.days } else { 0 }
+    return ("u" + $unlocked + "-k" + $kinds + "-n" + $sum + "-s" + $streak)
+  } catch { return "unreadable" }
+}
+$saveFpBefore = if ($hadState) { Get-SaveFingerprint $stateFile } else { "none" }
+Write-Host ("  存档指纹：" + $saveFpBefore) -ForegroundColor DarkGray
+
 function PostJson($path, $obj) {
   $b = if ($obj -is [string]) { $obj } else { $obj | ConvertTo-Json -Compress }
   # 404/405 可能是热重载瞬间路由还没注册好（Cordis 先注销再注册）：等一拍重试，不吞真错误
@@ -549,11 +574,26 @@ try {
 }
 
 if ($hadState -and (Test-Path $stateBak)) {
-  Copy-Item $stateBak $stateFile -Force
+  # 只还原文件不够：插件内存里还是测试数据，会再把文件覆盖回去。
+  # 所以：还原文件 → reload → 核对指纹；不一致就再来一轮（最多 3 轮）。
+  $restored = $false
+  for ($try = 1; $try -le 3; $try++) {
+    Copy-Item $stateBak $stateFile -Force
+    try { PostJson 'reload' '{}' | Out-Null } catch { }
+    Start-Sleep -Milliseconds 800
+    $nowFp = Get-SaveFingerprint $stateFile
+    if ($nowFp -eq $saveFpBefore) { $restored = $true; break }
+    Write-Host ("  存档核对不一致（第 " + $try + " 轮）：" + $nowFp + " ≠ " + $saveFpBefore) -ForegroundColor Yellow
+    if (Test-Path $hardBak) { Copy-Item $hardBak $stateBak -Force }
+  }
   Remove-Item $stateBak -Force -ErrorAction SilentlyContinue
-  # 只还原文件不够：插件内存里还是测试数据，会被 60 秒后的落盘覆盖回去
-  try { PostJson 'reload' '{}' | Out-Null } catch { }
-  Write-Host "  已恢复测试前的存档（并让插件重新读盘）" -ForegroundColor DarkGray
+  if ($restored) {
+    Write-Host ("  已恢复测试前的存档并核对通过（" + $saveFpBefore + "）") -ForegroundColor DarkGray
+  } else {
+    Write-Host "  [!] 存档恢复后仍不一致（试了 3 轮）" -ForegroundColor Red
+    Write-Host "      备份在 test/out/_usersave-before-test.json，可手工覆盖回去" -ForegroundColor Red
+    Bad "存档恢复失败"
+  }
 }
 if ($okCount -lt 90) { Bad ("宿主断言数不足：" + $okCount + " / 90（可能被中断）") } else { Write-Host ("  宿主断言通过 " + $okCount + " 项") -ForegroundColor DarkGray }
 Write-Host ""
