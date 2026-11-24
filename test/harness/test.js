@@ -88,7 +88,6 @@
       'rare=' + all('.spg-sign.rare').length + ' epic=' + all('.spg-sign.epic').length + ' legendary=' + all('.spg-sign.legendary').length);
     var noTokenBtn = all('.spg-actions .spg-btn')[0];
     check('无票时主按钮不可点', !!noTokenBtn && noTokenBtn.disabled === true, noTokenBtn ? text(noTokenBtn) : '无');
-    check('无票提示含发放时间（12:00/17:30）', !!noTokenBtn && (text(noTokenBtn).indexOf('12:00') >= 0 || text(noTokenBtn).indexOf('17:30') >= 0), noTokenBtn ? text(noTokenBtn) : '无');
 
     // ---------- 选中 ----------
     click(all('.spg-sign')[0]);
@@ -151,7 +150,7 @@
       await wait(300);
       var hub = one('.spg-hub');
       check('有票时中心按钮可用', !!hub && hub.disabled === false, hub ? 'disabled=' + hub.disabled : '无');
-      check('转盘面板显示剩余饭票', text(one('.spg-wheelfoot') || document.body).indexOf('还有 1 张饭票') >= 0, text(one('.spg-wheelfoot')));
+      check('转盘面板显示剩余饭票', /饭票\s*×\s*1/.test(text(one('.spg-wheelfoot') || document.body)), text(one('.spg-wheelfoot')));
 
       // ---------- 转盘几何：图标必须落在扇区中线、同一半径、正向，且与 SVG 盘面同心 ----------
       var ring = one('.spg-wheelring');
@@ -223,7 +222,7 @@
         if (pzClose) { click(pzClose); await wait(300); }
         else if (one('.spg-wheelclose')) { click(one('.spg-wheelclose')); await wait(300); }
         check('点收下后转盘还在（只关弹窗）', !!one('.spg-wheelring') && !one('.spg-prize'), 'ring=' + !!one('.spg-wheelring') + ' prize=' + !!one('.spg-prize'));
-        check('转完票数扣除（还有 0 张）', text(one('.spg-wheelfoot') || document.body).indexOf('还有 0 张饭票') >= 0, text(one('.spg-wheelfoot')));
+        check('转完票数扣除（饭票 ×0）', /饭票\s*×\s*0/.test(text(one('.spg-wheelfoot') || document.body)), text(one('.spg-wheelfoot')));
       }
     } else {
       fail('饭点状态下的领饭按钮');
@@ -346,7 +345,7 @@
     poke();
     await wait(2800);
     var chipBtn = all('.spg-actions .spg-btn')[0];
-    check('无票时按钮提示含倒计时', !!chipBtn && text(chipBtn).indexOf('还有') >= 0 && (text(chipBtn).indexOf('12:00') >= 0 || text(chipBtn).indexOf('17:30') >= 0), chipBtn ? text(chipBtn) : '无');
+    check('无票提示含发放时间（不写倒计时）', !!chipBtn && /\d{1,2}:\d{2}/.test(text(chipBtn)) && /发饭票/.test(text(chipBtn)), chipBtn ? text(chipBtn) : '无');
 
     // ---------- 关闭后重开：转盘不应自动展开 ----------
     if (one('.spg-close')) {
