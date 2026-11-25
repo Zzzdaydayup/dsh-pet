@@ -131,6 +131,26 @@ if ($hadState) {
   Copy-Item $stateFile $hardBak -Force
 }
 
+
+# ── 崩溃保护：标记「测试进行中」；万一脚本被强杀没跑到还原，下次运行先自动恢复 ──
+$marker = Join-Path $PSScriptRoot "out\_test-in-progress.txt"
+if (Test-Path $marker) {
+  $prevBak = (Get-Content $marker -Raw -Encoding UTF8).Trim()
+  if ($prevBak -and (Test-Path $prevBak)) {
+    Write-Host "  检测到上次测试未正常收尾，先恢复存档：" -ForegroundColor Yellow
+    Copy-Item $prevBak $stateFile -Force
+    try { (Invoke-WebRequest "$api/reload" -Method Post -Headers @{ "x-dsh-games-dev" = "1" } -Body $enc.GetBytes("{}") -ContentType "application/json" -UseBasicParsing -TimeoutSec 10) | Out-Null } catch { }
+    Write-Host "  已恢复（如需重跑请再次执行本脚本）" -ForegroundColor Yellow
+  }
+  Remove-Item $marker -Force -ErrorAction SilentlyContinue
+  if ($hadState) { exit 0 }
+}
+
+if ($hadState) {
+  New-Item -ItemType Directory -Force -Path (Split-Path $marker) | Out-Null
+  Set-Content -Path $marker -Value $hardBak -Encoding UTF8
+}
+
 # 存档指纹：解锁种类 / 库存件数 / 签到天数 —— 测试后用来核对有没有被污染
 function Get-SaveFingerprint([string]$path) {
   if (-not (Test-Path $path)) { return "missing" }
