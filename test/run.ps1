@@ -170,6 +170,25 @@ function Get-SaveFingerprint([string]$path) {
 $saveFpBefore = if ($hadState) { Get-SaveFingerprint $stateFile } else { "none" }
 Write-Host ("  存档指纹：" + $saveFpBefore) -ForegroundColor DarkGray
 
+# 读宠物「真实」状态：片段名（兼容 url / name 两种写法）、anim.counter（这一拍真写了吗）、锁状态
+function Get-PetSnap {
+  try {
+    $j = (Invoke-WebRequest "http://127.0.0.1:3080/dsh-pet-7340/state" -UseBasicParsing -TimeoutSec 6).Content | ConvertFrom-Json
+    $pet = $j.pets.sharkpig1
+    if (-not $pet) { return $null }
+    $d = $pet.anim.data
+    $clip = ""
+    if ($d.url) {
+      $clip = [uri]::UnescapeDataString([string]$d.url).Split("/")[-1] -replace "\.webm.*", ""
+    } elseif ($d.name) { $clip = [string]$d.name }
+    return [pscustomobject]@{
+      Clip = $clip
+      AnimAt = [int64]($pet.anim.counter)
+      Locked = [bool]($pet.lock.data.locked)
+    }
+  } catch { return $null }
+}
+
 function PostJson($path, $obj) {
   $b = if ($obj -is [string]) { $obj } else { $obj | ConvertTo-Json -Compress }
   # 404/405 可能是热重载瞬间路由还没注册好（Cordis 先注销再注册）：等一拍重试，不吞真错误
@@ -191,6 +210,7 @@ function GetState {
       if ($attempt -lt 2) { Start-Sleep -Milliseconds 800; continue }
       throw
     }
+
   }
 }
 function PostRaw($path, $rawBody) {
@@ -468,6 +488,15 @@ try {
   # ---------- P2 强制状态动画仲裁 ----------
   Write-Host ""
   Write-Host "  —— 强制状态动画（moodAnim）——" -ForegroundColor DarkCyan
+
+  # 清场：把番茄钟/状态机归零，并等 mood 真的回到 ok（否则上一段 hold 会让本段时序全乱）
+  PostJson 'reset' '{}' | Out-Null
+  $cleanBy = (Get-Date).AddSeconds(20)
+  do {
+    Start-Sleep -Milliseconds 500
+    $clean = GetState
+  } while ((Get-Date) -lt $cleanBy -and ($clean.debug.moodAnim.phase -ne 'idle' -or $clean.canteen.mood.code -ne 'ok'))
+
   PostJson 'reset' '{}' | Out-Null
   PostJson 'grant' @{ key = 'snack.corn'; n = 1; satiety = 95; thirst = 50 } | Out-Null
   # 喂食会占用 2.6~4.2 秒「动作窗口」（状态动画让路），所以轮询等它真的开始，不要死等固定时长
@@ -535,7 +564,14 @@ try {
     Ok "退出段播完回 idle 并释放锁"
   } else {
     Bad ("退出未收尾 → " + ($fx2.debug.moodAnim | ConvertTo-Json -Compress) + " locked=" + $fx2.debug.locked)
-  }
+}
+# ── 宠物真值断言（白盒 BUG-31：之前 6 条断言只看我们自己的变量） ──
+$petNow = Get-PetSnap
+if ($petNow -and $petNow.Locked -eq $false) {
+  Ok ("宠物真值：退出后锁已释放（clip=" + $petNow.Clip + "）")
+} else {
+  Bad ("宠物真值：退出后锁仍被持有 → " + ($petNow | ConvertTo-Json -Compress))
+}
   # 昏迷：进入即时（轮询等动画真的开始，别用固定 1.8s 赌时序）
   PostJson 'reset' '{}' | Out-Null
   PostJson 'grant' @{ key = 'snack.corn'; n = 1; satiety = 10; thirst = 50 } | Out-Null

@@ -24,7 +24,7 @@ foreach ($f in @('index.js', 'client.js')) {
 
 if (-not $NoReload) {
   Write-Host "重载插件（约 13 秒）…" -ForegroundColor Cyan
-  & (Join-Path $root 'test\run.ps1') -Reload | Out-Null
+  & (Join-Path $root 'scripts\reload.ps1')  # 只重载 + 健康检查，不跑测试、不动存档
 }
 
 Write-Host ""
