@@ -3,7 +3,8 @@ param(
   [int]$FailThreshold = 3,
   [string]$GoodDir = '',
   [switch]$Once,
-  [switch]$DryRun
+  [switch]$DryRun,
+  [switch]$NoRestartDsh
 )
 
 $ErrorActionPreference = 'Continue'
@@ -84,11 +85,36 @@ function Invoke-Reload {
   }
 }
 
+function Start-DshWeb {
+  if ($DryRun) { Log "[dry-run] would start: dsh web"; return $true }
+  $running = Get-CimInstance Win32_Process -Filter "Name='node.exe'" -ErrorAction SilentlyContinue |
+    Where-Object { $_.CommandLine -and $_.CommandLine -like '*dsh*web*' }
+  if ($running) {
+    Log "dsh web process already present - waiting for port instead of spawning another"
+    $waitUntil = (Get-Date).AddSeconds(60)
+    while ((Get-Date) -lt $waitUntil) { Start-Sleep -Seconds 3; if (Test-Port) { Log "dsh web came up"; return $true } }
+    return $false
+  }
+  $dsh = Get-Command dsh -ErrorAction SilentlyContinue
+  if (-not $dsh) { Log "cannot restart: dsh not found in PATH"; return $false }
+  Log "starting dsh web (hidden)"
+  try {
+    Start-Process -FilePath "powershell.exe" -ArgumentList @("-NoProfile","-ExecutionPolicy","Bypass","-Command","dsh web") -WindowStyle Hidden | Out-Null
+  } catch { Log ("spawn failed: " + $_.Exception.Message); return $false }
+  $deadline = (Get-Date).AddSeconds(90)
+  while ((Get-Date) -lt $deadline) {
+    Start-Sleep -Seconds 3
+    if (Test-Port) { Log "dsh web is back (port 3080 listening)"; return $true }
+  }
+  Log "dsh web did not come back within 90s"
+  return $false
+}
 function Invoke-Recovery {
   $port = Test-Port
   if (-not $port) {
-    Log 'PORT 3080 IS DOWN - restoring good files so the next DSH start is healthy (watchdog cannot restart your dsh process)'
+    Log 'PORT 3080 IS DOWN - restoring good files, then trying to start dsh web'
     [void](Restore-GoodFiles)
+    if (-not $NoRestartDsh) { [void](Start-DshWeb) } else { Log "restart disabled by -NoRestartDsh" }
     return
   }
   if (Restore-GoodFiles) {
