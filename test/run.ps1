@@ -118,6 +118,19 @@ for ($i = 0; $i -lt 30; $i++) {
   Start-Sleep -Seconds 1
 }
 if ($ready) { Write-Host "  插件已就绪" -ForegroundColor DarkGray } else { Bad "插件未就绪（/state 30 秒内没有返回 200）" }
+# 存档体检：库存种类 < 8 说明存档被清空过（曾因误用 /reset 发生），先恢复再跑测试
+$dshHomePre = if ($env:DSH_HOME) { $env:DSH_HOME } else { Join-Path $env:USERPROFILE ".dsh" }
+$savePre = Join-Path $dshHomePre "dsh-pet\sharkpig-games.json"
+if (Test-Path $savePre) {
+  try {
+    $pre = Get-Content $savePre -Raw | ConvertFrom-Json
+    $kindsPre = @($pre.inventory.PSObject.Properties | Where-Object { $_.Value -gt 0 }).Count
+    if ($kindsPre -lt 8) {
+      Write-Host ("  [中止] 库存只剩 " + $kindsPre + " 种，存档疑似被清空。先执行：Copy-Item test\fixtures\user-save-good.json " + $savePre) -ForegroundColor Red
+      exit 1
+    }
+  } catch { }
+}
 # 数值归一到中等：若上一次手工操作把饱食吃到 100，喂食用例会以 too-full 失败（测试顺序依赖）
 try { PostJson 'grant' @{ key = 'snack.corn'; n = 1; satiety = 60; thirst = 60 } | Out-Null } catch { }
 Start-Sleep -Milliseconds 600
@@ -593,18 +606,23 @@ if ($petNow -and $petNow.Locked -eq $false) {
   PostJson 'reset' '{}' | Out-Null
   Start-Sleep -Milliseconds 1200
 
-  # ── 循环重播节奏（700ms 巡检化之后不能打乱 loopMs） ──
+  # ── 循环重播节奏（巡检化之后不能打乱 loopMs） ──
+  # 不能再用「环里条数相减」：环形只有 20 条，别的日志会把它挤出去 → 假红。
+  # 改成按时间窗过滤：只数「本次采样窗口内」的循环投递。
   PostJson 'grant' @{ key = 'snack.corn'; n = 1; satiety = 10; thirst = 60 } | Out-Null
   Start-Sleep -Milliseconds 6000
-  $c0 = @(GetState).debug.moodAnim.log
-  $t0 = Get-Date
+  $t0 = [DateTimeOffset]::UtcNow.ToUnixTimeMilliseconds()
   Start-Sleep -Seconds 10
   $c1 = @(GetState).debug.moodAnim.log
-  $plays0 = @($c0 | Where-Object { $_.action -eq 'play' -and $_.clip -like '*昏迷-循环*' }).Count
-  $plays1 = @($c1 | Where-Object { $_.action -eq 'play' -and $_.clip -like '*昏迷-循环*' }).Count
-  $nPlays = $plays1 - $plays0
-  if ($nPlays -ge 2) { Ok ("循环重播节奏：10 秒内重投 " + $nPlays + " 次（目标 ≈3）") }
-  else { Bad ("循环重播太少：" + $nPlays + " 次 / 10 秒") }
+  $plays = @($c1 | Where-Object { $_.action -eq 'play' -and $_.clip -like '*昏迷-循环*' -and [int64]$_.at -ge $t0 })
+  $nPlays = $plays.Count
+  if ($nPlays -ge 2) {
+    $ivs = @()
+    for ($i = 1; $i -lt $plays.Count; $i++) { $ivs += ([int64]$plays[$i].at - [int64]$plays[$i - 1].at) }
+    Ok ("循环重播节奏：10 秒内重投 " + $nPlays + " 次" + $(if ($ivs.Count) { "，间隔 " + ($ivs -join '/') + "ms" } else { "" }))
+  } else {
+    Bad ("循环重播太少：" + $nPlays + " 次 / 10 秒")
+  }
 
   # ── 番茄钟站岗优先：专注期间姿态不许顶掉站岗 ──
   PostJson 'grant' @{ key = 'snack.corn'; n = 1; satiety = 96; thirst = 60 } | Out-Null
