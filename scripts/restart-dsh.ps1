@@ -10,6 +10,7 @@
 $ErrorActionPreference = 'Continue'
 $pause  = "$env:USERPROFILE\.dsh\dsh-pet\watchdog.pause"
 $webLog = "$env:USERPROFILE\.dsh\dsh-pet\dsh-web.log"
+$webErr = "$env:USERPROFILE\.dsh\dsh-pet\dsh-web.err.log"
 $bin    = "$env:APPDATA\npm\node_modules\@deepseek-ai\dsh\lib\bin.js"
 
 function Log([string]$m) {
@@ -40,8 +41,14 @@ Log $(if (Port-Up) { 'port still busy' } else { 'port released' })
 for ($attempt = 1; $attempt -le 3; $attempt++) {
   Log "start attempt $attempt (node bin.js web)"
   try {
-    $args = '"' + $bin + '" web >> "' + $webLog + '" 2>&1'
-    Start-Process -FilePath 'cmd.exe' -ArgumentList @('/c', $args) -WindowStyle Hidden | Out-Null
+    # Redirect stdout/stderr directly (cmd /c "..." redirection silently failed before,
+    # which is why dsh-web.log never existed and failures were invisible).
+    # --no-open: don't pop a browser on restart.
+    Start-Process -FilePath 'node.exe' `
+      -ArgumentList @($bin, 'web', '--no-open') `
+      -RedirectStandardOutput $webLog `
+      -RedirectStandardError $webErr `
+      -WindowStyle Hidden | Out-Null
   } catch { Log ('spawn failed: ' + $_.Exception.Message) }
 
   $until2 = (Get-Date).AddSeconds(50)
