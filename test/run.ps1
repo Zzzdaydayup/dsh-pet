@@ -593,6 +593,36 @@ if ($petNow -and $petNow.Locked -eq $false) {
   PostJson 'reset' '{}' | Out-Null
   Start-Sleep -Milliseconds 1200
 
+  # ── 循环重播节奏（700ms 巡检化之后不能打乱 loopMs） ──
+  PostJson 'grant' @{ key = 'snack.corn'; n = 1; satiety = 10; thirst = 60 } | Out-Null
+  Start-Sleep -Milliseconds 6000
+  $c0 = @(GetState).debug.moodAnim.log
+  $t0 = Get-Date
+  Start-Sleep -Seconds 10
+  $c1 = @(GetState).debug.moodAnim.log
+  $plays0 = @($c0 | Where-Object { $_.action -eq 'play' -and $_.clip -like '*昏迷-循环*' }).Count
+  $plays1 = @($c1 | Where-Object { $_.action -eq 'play' -and $_.clip -like '*昏迷-循环*' }).Count
+  $nPlays = $plays1 - $plays0
+  if ($nPlays -ge 2) { Ok ("循环重播节奏：10 秒内重投 " + $nPlays + " 次（目标 ≈3）") }
+  else { Bad ("循环重播太少：" + $nPlays + " 次 / 10 秒") }
+
+  # ── 番茄钟站岗优先：专注期间姿态不许顶掉站岗 ──
+  PostJson 'grant' @{ key = 'snack.corn'; n = 1; satiety = 96; thirst = 60 } | Out-Null
+  Start-Sleep -Milliseconds 5000
+  PostJson 'start' @{ focusSec = 60 } | Out-Null
+  $guardOk = $false
+  $gd = (Get-Date).AddSeconds(12)
+  do {
+    Start-Sleep -Milliseconds 800
+    $gs = GetState
+    $gp = Get-PetSnap
+    if ($gp -and $gp.Clip -like '*站岗*' -and $gs.debug.moodAnim.pose.blocked) { $guardOk = $true; break }
+  } while ((Get-Date) -lt $gd)
+  if ($guardOk) { Ok ("站岗优先：专注期间宠物在站岗、姿态 blocked（clip=" + $gp.Clip + "）") }
+  else { Bad ("站岗被顶掉或没让路 → clip=" + ($gp.Clip) + " blocked=" + ($gs.debug.moodAnim.pose.blocked | ConvertTo-Json -Compress)) }
+  PostJson 'abandon' '{}' | Out-Null
+  Start-Sleep -Milliseconds 800
+
   # ---------- P3 碎碎念门禁（纯函数探针） ----------
   Write-Host ""
   Write-Host "  —— 碎碎念（mutter）——" -ForegroundColor DarkCyan
