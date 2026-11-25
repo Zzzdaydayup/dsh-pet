@@ -66,6 +66,27 @@ powershell -File D:\pet\dsh-pet-games\test\run.ps1
 - 跑前自动备份存档 + 写“进行中”标记，跑后还原并核对指纹
 - **若脚本被强杀**：标记留在 `test\out\_test-in-progress.txt`，下次运行会**先自动恢复存档再退出**，不会拿脏存档继续测
 
+## 3.5 节奏体检（动过调度逻辑就跑一次）
+
+```powershell
+node D:\pet\dsh-pet-games\scripts\measure-cadence.cjs faint 16
+node D:\pet\dsh-pet-games\scripts\measure-cadence.cjs full 18
+```
+
+输出：进入/循环/退出各段实播毫秒 + 循环重投间隔（对比素材时长 昏迷 3960 / 好饱 7130）。
+
+**它自己不会漏存档**：开跑 `POST /backup/save` → `try/finally` → `POST /backup/restore`，并接 SIGINT/SIGTERM；还原后回读 `/state` 打印实际值。
+
+**已知设计行为（不是 bug，别当故障修）**
+
+| 现象 | 原因 |
+|---|---|
+| 喂饱后要等 **最多 30 秒**才退出「好饱」姿态 | `MOOD_HOLD_MS.full = 30_000` 是最短保持期（防抖动）；昏迷是 90 秒 |
+| 数值刚变好、徽章还没变 | mood 重算在 tick 里做，且受上面的保持期约束 |
+| 专注期间姿态完全不显示 | 站岗优先，姿态 `blocked={by:'lock'}` 让路；放弃后约 10~12 秒回来 |
+| 点猪后动作播 10 秒、姿态 11 秒才回来 | 让路预算按片长（点击回应 10.1s）+ 0.6s 余量 |
+
+
 ## 4. 存档
 
 | 路径 | 作用 |
