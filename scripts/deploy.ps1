@@ -16,6 +16,19 @@ if (-not (Test-Path $target)) {
 }
 
 Write-Host "部署 lib/ → $target" -ForegroundColor Cyan
+# snapshot the currently-running (last known good) build before overwriting
+$goodRoot = Join-Path $dshHome 'dsh-pet\plugin-good'
+if (Test-Path $target) {
+  $stamp = (Get-Date).ToString('yyyyMMdd-HHmmss')
+  $goodDir = Join-Path $goodRoot $stamp
+  New-Item -ItemType Directory -Force -Path $goodDir | Out-Null
+  foreach ($f in @('index.js', 'client.js')) {
+    $src = Join-Path $target $f
+    if (Test-Path $src) { Copy-Item $src (Join-Path $goodDir $f) -Force }
+  }
+  $all = Get-ChildItem $goodRoot -Directory | Sort-Object Name -Descending
+  if ($all.Count -gt 5) { $all | Select-Object -Skip 5 | ForEach-Object { Remove-Item $_.FullName -Recurse -Force -ErrorAction SilentlyContinue } }
+}
 foreach ($f in @('index.js', 'client.js')) {
   Copy-Item (Join-Path $root "lib\$f") (Join-Path $target $f) -Force
   $ok = (Get-FileHash (Join-Path $root "lib\$f")).Hash -eq (Get-FileHash (Join-Path $target $f)).Hash
