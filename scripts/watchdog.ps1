@@ -150,6 +150,7 @@ while ($true) {
   if ($r.ok) {
     if ($fails -gt 0) { Log 'healthy again' }
     $fails = 0
+    $recoveries = 0   # healthy: reset recovery budget
   } else {
     $fails = $fails + 1
     Log ('health fail ' + $fails + '/' + $FailThreshold + ' (' + $r.why + ')')
