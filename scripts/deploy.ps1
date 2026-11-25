@@ -7,6 +7,10 @@
 $ErrorActionPreference = 'Stop'
 $root = Split-Path $PSScriptRoot -Parent
 $dshHome = if ($env:DSH_HOME) { $env:DSH_HOME } else { Join-Path $env:USERPROFILE '.dsh' }
+$pauseFile = Join-Path $dshHome 'dsh-pet\watchdog.pause'
+New-Item -ItemType Directory -Force -Path (Split-Path $pauseFile) | Out-Null
+Set-Content -Path $pauseFile -Value 'deploying' -Encoding ASCII
+
 $target = Join-Path $dshHome "profiles\$Profile\node_modules\dsh-pet-games\lib"
 
 if (-not (Test-Path $target)) {
@@ -40,5 +44,6 @@ if (-not $NoReload) {
   & (Join-Path $root 'scripts\reload.ps1')  # 只重载 + 健康检查，不跑测试、不动存档
 }
 
+Remove-Item $pauseFile -Force -ErrorAction SilentlyContinue
 Write-Host ""
 Write-Host "完成。请在浏览器里按 Ctrl+Shift+R 强制刷新页面（客户端脚本有缓存）。" -ForegroundColor Yellow

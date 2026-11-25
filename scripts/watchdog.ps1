@@ -118,6 +118,13 @@ Log ('watchdog started pid=' + $PID + ' interval=' + $IntervalSec + ' threshold=
 
 $fails = 0
 while ($true) {
+  # 部署/测试期间允许外部暂停，避免把正在写的新版本回滚掉（已实际坑过多次）
+  $pauseFile = Join-Path (Split-Path $logFile) 'watchdog.pause'
+  if (Test-Path $pauseFile) {
+    try { $age = ((Get-Date) - (Get-Item $pauseFile).LastWriteTime).TotalMinutes } catch { $age = 0 }
+    if ($age -lt 10) { Start-Sleep -Seconds 3; continue }
+    Remove-Item $pauseFile -Force -ErrorAction SilentlyContinue
+  }
   try {
     $lp = (Get-Content $leaderFile -Raw -ErrorAction SilentlyContinue)
     if ($lp) { $lp = $lp.Trim() }
