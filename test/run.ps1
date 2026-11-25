@@ -1,4 +1,4 @@
-param([switch]$Reload)
+﻿param([switch]$Reload)
 
 # ── 自愈：如果上次重载被打断，cordis.patch.yml.bak 还在，先还原它（避免留下损坏/禁用的配置）
 function Repair-PatchLeftover {
