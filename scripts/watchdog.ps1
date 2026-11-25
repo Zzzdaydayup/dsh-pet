@@ -1,4 +1,4 @@
-param(
+﻿param(
   [int]$IntervalSec = 5,
   [int]$FailThreshold = 3,
   [string]$ApiUrl = 'http://127.0.0.1:3080/sharkpig-games/state',
@@ -90,9 +90,17 @@ function Start-DshWeb {
     while ((Get-Date) -lt $until) { Start-Sleep -Seconds 3; if (Test-Port) { Log 'port is back'; return $true } }
     return $false
   }
-  if (-not (Get-Command dsh -ErrorAction SilentlyContinue)) { Log 'dsh not in PATH'; return $false }
-  Log 'starting dsh web (hidden)'
-  Start-Process -FilePath 'powershell.exe' -ArgumentList @('-NoProfile','-ExecutionPolicy','Bypass','-Command','dsh web') -WindowStyle Hidden | Out-Null
+  # 用 node bin.js 直接起（dsh 是 .ps1 包装，PowerShell -Command 起出来的会跟着退出）；
+  # 输出重定向到日志，失败时才有据可查。
+  $bin = Join-Path $env:APPDATA 'npm\node_modules\@deepseek-ai\dsh\lib\bin.js'
+  if (-not (Test-Path $bin)) { Log ('bin.js not found: ' + $bin); return $false }
+  $outLog = Join-Path $dshHome 'dsh-pet\dsh-web.log'
+  $errLog = Join-Path $dshHome 'dsh-pet\dsh-web.err.log'
+  Log ('starting dsh web via node (' + $bin + ')')
+  try {
+    Start-Process -FilePath 'node.exe' -ArgumentList @($bin, 'web', '--no-open') `
+      -RedirectStandardOutput $outLog -RedirectStandardError $errLog -WindowStyle Hidden | Out-Null
+  } catch { Log ('spawn failed: ' + $_.Exception.Message); return $false }
   $until2 = (Get-Date).AddSeconds(90)
   while ((Get-Date) -lt $until2) { Start-Sleep -Seconds 3; if (Test-Port) { Log 'dsh web is up'; return $true } }
   Log 'dsh web did not come up in 90s'
