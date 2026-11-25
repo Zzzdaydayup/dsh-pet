@@ -1,26 +1,23 @@
 param(
   [int]$IntervalSec = 5,
   [int]$FailThreshold = 3,
-  [string]$GoodDir = '',
+  [string]$ApiUrl = 'http://127.0.0.1:3080/sharkpig-games/state',
   [switch]$Once,
   [switch]$DryRun,
   [switch]$NoRestartDsh
 )
 
 $ErrorActionPreference = 'Continue'
-# External watchdog for dsh-pet-games. Survives plugin crashes because it runs outside DSH.
-#  - health: GET /sharkpig-games/state, plus debug.moodAnim.lastTickError freshness
-#  - on N consecutive failures: restore last known-good lib copy + reload plugin
-#  - if the HTTP port itself is down: restore files so the next DSH start is healthy,
-#    and say so loudly in the log (we do NOT kill/restart the user's dsh process)
-# ASCII-only on purpose (PowerShell 5.1 + non-BOM UTF-8 mangles CJK quotes).
+# External watchdog for dsh-pet-games. ASCII-only (PowerShell 5.1 + non-BOM UTF-8 issue).
 
 $dshHome = if ($env:DSH_HOME) { $env:DSH_HOME } else { Join-Path $env:USERPROFILE '.dsh' }
 $profileLib = Join-Path $dshHome 'profiles\web\node_modules\dsh-pet-games\lib'
 $patch = Join-Path $dshHome 'profiles\web\cordis.patch.yml'
-if (-not $GoodDir) { $GoodDir = Join-Path $dshHome 'dsh-pet\plugin-good' }
+$goodRoot = Join-Path $dshHome 'dsh-pet\plugin-good'
 $logFile = Join-Path $dshHome 'dsh-pet\watchdog.log'
-$api = 'http://127.0.0.1:3080/sharkpig-games/state'
+$leaderFile = Join-Path $dshHome 'dsh-pet\watchdog.pid'
+$maxRecover = 3
+$recoveries = 0
 
 function Log([string]$msg) {
   $line = (Get-Date).ToString('yyyy-MM-dd HH:mm:ss') + '  ' + $msg
@@ -29,48 +26,46 @@ function Log([string]$msg) {
 }
 
 function Test-Port {
-  try {
-    $c = Get-NetTCPConnection -LocalPort 3080 -State Listen -ErrorAction Stop
-    return [bool]$c
-  } catch { return $false }
+  try { return [bool](Get-NetTCPConnection -LocalPort 3080 -State Listen -ErrorAction Stop) }
+  catch { return $false }
 }
 
 function Test-Plugin {
   try {
-    $r = Invoke-WebRequest $api -UseBasicParsing -TimeoutSec 4
-    if ($r.StatusCode -ne 200) { return @{ ok = $false; why = 'status ' + $r.StatusCode } }
+    $r = Invoke-WebRequest $ApiUrl -UseBasicParsing -TimeoutSec 4
+    if ($r.StatusCode -ne 200) { return @{ ok = $false; why = 'status' } }
     $j = $r.Content | ConvertFrom-Json
     $err = $j.debug.moodAnim.lastTickError
     if ($err -and $err.message) {
       $age = ([datetime]::UtcNow - [datetime]'1970-01-01').TotalMilliseconds - [double]$err.at
-      if ($age -lt 120000) { return @{ ok = $false; why = 'tick error: ' + $err.message } }
+      if ($age -lt 120000) { return @{ ok = $false; why = 'tick error' } }
     }
     return @{ ok = $true; why = '' }
   } catch { return @{ ok = $false; why = 'unreachable' } }
 }
 
 function Get-NewestGood {
-  if (-not (Test-Path $GoodDir)) { return $null }
-  $dirs = Get-ChildItem $GoodDir -Directory -ErrorAction SilentlyContinue | Sort-Object Name -Descending
-  if (-not $dirs) { return $null }
-  return $dirs[0].FullName
+  if (-not (Test-Path $goodRoot)) { return $null }
+  $d = Get-ChildItem $goodRoot -Directory -ErrorAction SilentlyContinue | Sort-Object Name -Descending
+  if (-not $d) { return $null }
+  return $d[0].FullName
 }
 
 function Restore-GoodFiles {
   $good = Get-NewestGood
-  if (-not $good) { Log 'no good snapshot available'; return $false }
-  if ($DryRun) { Log ('[dry-run] would restore from ' + $good); return $true }
-  Log ('restoring lib from ' + $good)
-  $restored = $false
+  if (-not $good) { Log 'no good snapshot'; return $false }
+  if ($DryRun) { Log ('[dry-run] restore from ' + $good); return $true }
   foreach ($f in @('index.js', 'client.js')) {
     $src = Join-Path $good $f
-    if (Test-Path $src) { Copy-Item $src (Join-Path $profileLib $f) -Force; $restored = $true }
+    if (Test-Path $src) { Copy-Item $src (Join-Path $profileLib $f) -Force }
   }
-  return $restored
+  Log ('restored lib from ' + $good)
+  return $true
 }
 
 function Invoke-Reload {
-  if (-not (Test-Path $patch)) { Log 'reload skipped: patch not found'; return }
+  if (-not (Test-Path $patch)) { Log 'reload skipped: no patch'; return }
+  if ($DryRun) { Log '[dry-run] would reload'; return }
   $orig = [IO.File]::ReadAllText($patch, [Text.Encoding]::UTF8)
   try {
     $tmp = "$patch.wtmp"
@@ -86,59 +81,70 @@ function Invoke-Reload {
 }
 
 function Start-DshWeb {
-  if ($DryRun) { Log "[dry-run] would start: dsh web"; return $true }
+  if ($DryRun) { Log '[dry-run] would start dsh web'; return $true }
   $running = Get-CimInstance Win32_Process -Filter "Name='node.exe'" -ErrorAction SilentlyContinue |
     Where-Object { $_.CommandLine -and $_.CommandLine -like '*dsh*web*' }
   if ($running) {
-    Log "dsh web process already present - waiting for port instead of spawning another"
-    $waitUntil = (Get-Date).AddSeconds(60)
-    while ((Get-Date) -lt $waitUntil) { Start-Sleep -Seconds 3; if (Test-Port) { Log "dsh web came up"; return $true } }
+    Log 'dsh web process present, waiting for port'
+    $until = (Get-Date).AddSeconds(60)
+    while ((Get-Date) -lt $until) { Start-Sleep -Seconds 3; if (Test-Port) { Log 'port is back'; return $true } }
     return $false
   }
-  $dsh = Get-Command dsh -ErrorAction SilentlyContinue
-  if (-not $dsh) { Log "cannot restart: dsh not found in PATH"; return $false }
-  Log "starting dsh web (hidden)"
-  try {
-    Start-Process -FilePath "powershell.exe" -ArgumentList @("-NoProfile","-ExecutionPolicy","Bypass","-Command","dsh web") -WindowStyle Hidden | Out-Null
-  } catch { Log ("spawn failed: " + $_.Exception.Message); return $false }
-  $deadline = (Get-Date).AddSeconds(90)
-  while ((Get-Date) -lt $deadline) {
-    Start-Sleep -Seconds 3
-    if (Test-Port) { Log "dsh web is back (port 3080 listening)"; return $true }
-  }
-  Log "dsh web did not come back within 90s"
+  if (-not (Get-Command dsh -ErrorAction SilentlyContinue)) { Log 'dsh not in PATH'; return $false }
+  Log 'starting dsh web (hidden)'
+  Start-Process -FilePath 'powershell.exe' -ArgumentList @('-NoProfile','-ExecutionPolicy','Bypass','-Command','dsh web') -WindowStyle Hidden | Out-Null
+  $until2 = (Get-Date).AddSeconds(90)
+  while ((Get-Date) -lt $until2) { Start-Sleep -Seconds 3; if (Test-Port) { Log 'dsh web is up'; return $true } }
+  Log 'dsh web did not come up in 90s'
   return $false
 }
+
 function Invoke-Recovery {
-  $port = Test-Port
-  if (-not $port) {
-    Log 'PORT 3080 IS DOWN - restoring good files, then trying to start dsh web'
+  if (-not (Test-Port)) {
+    Log 'PORT DOWN: restoring good files, then trying to start dsh web'
     [void](Restore-GoodFiles)
-    if (-not $NoRestartDsh) { [void](Start-DshWeb) } else { Log "restart disabled by -NoRestartDsh" }
+    if ($NoRestartDsh) { Log 'restart disabled' } else { [void](Start-DshWeb) }
     return
   }
   if (Restore-GoodFiles) {
     Invoke-Reload
     $r = Test-Plugin
-    if ($r.ok) { Log 'recovered: rollback succeeded, plugin healthy' } else { Log ('rollback done but still unhealthy: ' + $r.why) }
+    if ($r.ok) { Log 'recovered: plugin healthy' } else { Log ('rollback done, still unhealthy: ' + $r.why) }
   }
 }
 
-Log ('watchdog started (interval=' + $IntervalSec + 's, threshold=' + $FailThreshold + ', good=' + $GoodDir + ')')
+try { Set-Content -Path $leaderFile -Value $PID -Encoding ASCII } catch { }
+Log ('watchdog started pid=' + $PID + ' interval=' + $IntervalSec + ' threshold=' + $FailThreshold)
+
 $fails = 0
 while ($true) {
+  try {
+    $lp = (Get-Content $leaderFile -Raw -ErrorAction SilentlyContinue)
+    if ($lp) { $lp = $lp.Trim() }
+    if ($lp -and $lp -ne [string]$PID) { Log ('taken over by pid ' + $lp + ', exit'); exit 0 }
+  } catch { }
+
   $r = Test-Plugin
   if ($r.ok) {
-    if ($fails -gt 0) { Log 'plugin healthy again (self-recovered)' }
+    if ($fails -gt 0) { Log 'healthy again' }
     $fails = 0
   } else {
-    $fails++
+    $fails = $fails + 1
     Log ('health fail ' + $fails + '/' + $FailThreshold + ' (' + $r.why + ')')
     if ($fails -ge $FailThreshold) {
-      Invoke-Recovery
+      if ($recoveries -lt $maxRecover) {
+        $recoveries = $recoveries + 1
+        Log ('recovery ' + $recoveries + '/' + $maxRecover)
+        Invoke-Recovery
+        Start-Sleep -Seconds (15 * $recoveries)
+      } else {
+        Log 'recovery limit reached; probing only'
+        Start-Sleep -Seconds 60
+      }
       $fails = 0
     }
   }
+
   if ($Once) { break }
   Start-Sleep -Seconds $IntervalSec
 }

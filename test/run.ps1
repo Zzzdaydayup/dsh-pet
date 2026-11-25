@@ -643,6 +643,8 @@ if ($hadState -and (Test-Path $stateBak)) {
     if (Test-Path $hardBak) { Copy-Item $hardBak $stateBak -Force }
   }
   Remove-Item $stateBak -Force -ErrorAction SilentlyContinue
+  # 正常结束：删掉「进行中」标记，避免下次被误判为崩溃并空跑（白盒 BUG-46）
+  Remove-Item (Join-Path $PSScriptRoot "out\_test-in-progress.txt") -Force -ErrorAction SilentlyContinue
   if ($restored) {
     Write-Host ("  已恢复测试前的存档并核对通过（" + $saveFpBefore + "）") -ForegroundColor DarkGray
   } else {
