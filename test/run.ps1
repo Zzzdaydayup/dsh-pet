@@ -1,4 +1,4 @@
-﻿param([switch]$Reload)
+param([switch]$Reload)
 
 # ── 自愈：如果上次重载被打断，cordis.patch.yml.bak 还在，先还原它（避免留下损坏/禁用的配置）
 function Repair-PatchLeftover {
@@ -118,6 +118,10 @@ for ($i = 0; $i -lt 30; $i++) {
   Start-Sleep -Seconds 1
 }
 if ($ready) { Write-Host "  插件已就绪" -ForegroundColor DarkGray } else { Bad "插件未就绪（/state 30 秒内没有返回 200）" }
+# 数值归一到中等：若上一次手工操作把饱食吃到 100，喂食用例会以 too-full 失败（测试顺序依赖）
+try { PostJson 'grant' @{ key = 'snack.corn'; n = 1; satiety = 60; thirst = 60 } | Out-Null } catch { }
+Start-Sleep -Milliseconds 600
+
 # 备份真实存档，测试结束后恢复（否则会把库存/饱食/设置改成测试值）
 $dshHome = if ($env:DSH_HOME) { $env:DSH_HOME } else { Join-Path $env:USERPROFILE ".dsh" }
 $stateFile = Join-Path $dshHome "dsh-pet\sharkpig-games.json"

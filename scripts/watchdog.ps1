@@ -16,6 +16,13 @@ $patch = Join-Path $dshHome 'profiles\web\cordis.patch.yml'
 $goodRoot = Join-Path $dshHome 'dsh-pet\plugin-good'
 $logFile = Join-Path $dshHome 'dsh-pet\watchdog.log'
 $leaderFile = Join-Path $dshHome 'dsh-pet\watchdog.pid'
+# 硬单实例锁：重复实例在启动瞬间退出（leader 文件只能"接管"，挡不住短暂并存）
+$script:mutex = New-Object System.Threading.Mutex($false, 'Global\dsh-pet-games-watchdog')
+if (-not $script:mutex.WaitOne(0)) {
+  Write-Host 'another watchdog owns the mutex; exit'
+  exit 0
+}
+
 $maxRecover = 3
 $recoveries = 0
 
