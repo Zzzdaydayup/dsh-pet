@@ -8,13 +8,15 @@
 powershell -File D:\pet\dsh-pet-games\scripts\deploy.ps1
 ```
 
-它做三件事：
+它做五件事：
 
-1. **快照当前在跑的版本** → `~\.dsh\dsh-pet\plugin-good\<时间戳>\`（保留最近 5 版，供回滚）
-2. 复制 `lib\*.js` 到 profile
-3. 调用 `scripts\reload.ps1`：重载插件 → 等 `/state` 200 → 检查 `debug.moodAnim.lastTickError`
+1. **语法门禁**：把新的 `lib\index.js` 复制成 `.mjs` 跑 `node --check`，**解析不过直接中止**（线上一个字节都不动）
+2. **快照当前在跑的版本** → `~\.dsh\dsh-pet\plugin-good\<时间戳>\`（保留最近 5 版，供回滚）
+3. 复制 `lib\*.js` 到 profile，并逐文件核对哈希
+4. 调用 `scripts\reload.ps1`：重载插件 → 检查 `debug.moodAnim.lastTickError`
+5. **健康门禁**：探活 10 次，接口不 200 → **自动回滚到第 2 步的快照**并重新重载
 
-**它不再跑测试**（以前会，那正是“每次部署都冲掉存档”的元凶）。
+**它不再跑测试**（以前会，那正是“每次部署都冲掉存档”的元凶）。部署期间会写 `watchdog.pause`，让看门狗暂停回滚。
 
 ## 2. 看门狗（自动恢复）
 
@@ -23,17 +25,37 @@ powershell -File D:\pet\dsh-pet-games\scripts\deploy.ps1
 | 脚本 | `scripts\watchdog.ps1` |
 | 自动启动 | 启动文件夹里的 `dsh-pet-games-watchdog.vbs`（开机自动） |
 | 日志 | `~\.dsh\dsh-pet\watchdog.log` |
-| 一键重启 | 双击 `scripts\watchdog-restart.vbs` |
+| 单实例 | **命名互斥体** `Global\dsh-pet-games-watchdog`（重复实例启动即退） |
+| 必须脱离 DSH | 启动它的父进程应是 `WmiPrvSE.exe`；若父进程是 `node.exe`（DSH 的 subprocess runner），DSH 一死它也跟着死 |
 
 **判定与动作**
 
 | 症状 | 动作 |
 |---|---|
-| 连续 3 次探活失败（5s 一次）/ 近 2 分钟有 tick 异常 | 回滚到最近 good 版本 → 重载插件 → 再探活 |
-| 端口 3080 不监听（dsh web 挂了） | 恢复 good 文件 → 若无 dsh 进程则隐藏启动 `dsh web` → 等 90 秒 |
+| 连续 3 次探活失败（5s 一次）/ 近 2 分钟有 tick 异常 | 回滚到最近 good 版本 → 重载插件 → 再探活（最多 3 次，15/30/60 秒退避） |
+| 端口 3080 不监听（dsh web 挂了） | 恢复 good 文件 → `node bin.js web --no-open` 拉起（输出落 `dsh-web.log` / `dsh-web.err.log`）→ 等 90 秒 |
 | 已有 dsh 进程在启动中 | 只等端口，不重复拉起 |
 
+**手动重启 DSH（脱离进程树，DSH 作业对象杀不到它）**
+
+```powershell
+powershell -File D:\pet\dsh-pet-games\scripts\restart-dsh-detached.ps1 -DelaySec 4
+```
+
 **停止看门狗**：任务管理器结束跑 `watchdog.ps1` 的 powershell，或删掉启动文件夹里的 vbs。
+
+## 2.5 排障用的状态字段
+
+`GET /sharkpig-games/state` → `debug.moodAnim`：
+
+| 字段 | 含义 |
+|---|---|
+| `phase` / `code` | 姿态状态机的相位与当前状态（full/faint） |
+| `pose.phaseAt` / `pose.clipAt` | **最后一次相位/片段变更的时间戳**（判断“进入段实播多久”“循环有没有真的播”） |
+| `pose.blocked` | 被别人的锁挡住时的 `{by:'lock', since}`（番茄钟站岗期间会出现） |
+| `lastPoseFail` | 真正的投递失败（`lock-required` 不算，那是正常让路） |
+| `lastPetError` / `lastTickError` | 最近一次宠物 HTTP 失败 / tick 异常 |
+
 
 ## 3. 测试（会改存档，非必要别跑）
 
