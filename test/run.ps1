@@ -528,7 +528,8 @@ try {
   } else {
     Bad ("full 未触发状态动画 → " + ($fa1.debug.moodAnim | ConvertTo-Json -Compress))
   }
-  $deadline2 = (Get-Date).AddSeconds(9)
+  # 姿态可能先为外来动作（回味/进食）让路最多 3.7s，再演进入段 3.7s → 9 秒窗口不够
+  $deadline2 = (Get-Date).AddSeconds(16)
   do {
     Start-Sleep -Milliseconds 400
     $probe2 = GetState
