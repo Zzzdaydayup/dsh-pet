@@ -1,4 +1,4 @@
-# 一键安装 dsh-pet-games 到 DSH profile
+﻿# 一键安装 dsh-pet-games 到 DSH profile
 # 用法:
 #   powershell -File scripts/install.ps1                          # 默认从 GitHub（需 -Repo）
 #   powershell -File scripts/install.ps1 -Source file             # 用当前仓库本地路径

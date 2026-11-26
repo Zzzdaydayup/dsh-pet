@@ -2,8 +2,13 @@
   [string]$Profile = 'web',
   [switch]$NoReload
 )
-# 部署：把仓库里的 lib/ 同步到 DSH profile 的 node_modules，再安全重载插件
-# 加固（2026-11-25）：任何一步失败都自动回滚到部署前的版本，绝不把坏插件留在线上。
+# 部署：把仓库里的 lib/**.js 同步到 DSH profile 的 node_modules，再安全重载插件。
+#
+# 两条硬门禁（SPEC-C2）：
+#   1) 语法：每个 .js 都必须能被 ESM 解析，否则中止（线上不动）
+#   2) 自证：重载后从 /state.debug.build 读回「线上正在跑的源码 hash」，
+#      必须等于仓库文件的 hash。不相等就说明"跑的不是这版代码"，直接回滚。
+# 任何一步失败都自动回滚到部署前的版本，绝不把坏插件留在线上。
 $ErrorActionPreference = 'Stop'
 $root = Split-Path $PSScriptRoot -Parent
 $dshHome = if ($env:DSH_HOME) { $env:DSH_HOME } else { Join-Path $env:USERPROFILE '.dsh' }
@@ -21,34 +26,74 @@ if (-not (Test-Path $target)) {
   exit 1
 }
 
-# ── 门禁 1：新代码必须能被 ESM 解析（曾把括号写坏导致插件 404） ──
-Write-Host "语法门禁（ESM 解析）…" -ForegroundColor Cyan
-$checkFile = Join-Path $env:TEMP ("dsh-pet-games-check-" + [guid]::NewGuid().ToString('N') + ".mjs")
-Copy-Item (Join-Path $root 'lib\index.js') $checkFile -Force
-$checkOk = $false
-try {
-  & node --check $checkFile 2>&1 | Out-Null
-  $checkOk = ($LASTEXITCODE -eq 0)
-} catch { $checkOk = $false }
-Remove-Item $checkFile -Force -ErrorAction SilentlyContinue
-if (-not $checkOk) {
-  Write-Host "  ✗ 新 index.js 无法解析，已中止部署（线上版本未改动）" -ForegroundColor Red
+# 需要同步的文件清单：lib/ 下所有 .js（模块拆分后不再只有 index/client 两个）
+$files = @(Get-ChildItem (Join-Path $root 'lib') -File | Where-Object { $_.Extension -eq '.js' } | Sort-Object Name)
+if ($files.Count -eq 0) {
+  Write-Host "  ✗ lib/ 下没找到任何 .js" -ForegroundColor Red
   Remove-Item $pauseFile -Force -ErrorAction SilentlyContinue
   exit 1
 }
-Write-Host "  ✓ 解析通过" -ForegroundColor Green
+$names = $files | ForEach-Object { $_.Name }
+
+function Get-CodeHash([string]$path) {
+  return (Get-FileHash -Path $path -Algorithm SHA256).Hash.ToLower().Substring(0, 16)
+}
+
+# ── 门禁 0：含中文的 .ps1 必须是 UTF-8 with BOM ──
+# PowerShell 5.1 读无 BOM 的脚本会按 ANSI(GBK) 解码，中文变乱码后直接语法错误。
+# 编辑工具保存时会静默丢 BOM，所以每次部署都查一遍。
+$psFiles = @()
+foreach ($d in @('scripts', 'test')) {
+  $dir = Join-Path $root $d
+  if (Test-Path $dir) { $psFiles += @(Get-ChildItem $dir -File -Filter *.ps1) }
+}
+$badBom = @()
+foreach ($p in $psFiles) {
+  $b = [System.IO.File]::ReadAllBytes($p.FullName)
+  $hasBom = ($b.Length -ge 3 -and $b[0] -eq 0xEF -and $b[1] -eq 0xBB -and $b[2] -eq 0xBF)
+  if ($hasBom) { continue }
+  $hasNonAscii = $false
+  foreach ($byte in $b) { if ($byte -gt 0x7F) { $hasNonAscii = $true; break } }
+  if ($hasNonAscii) { $badBom += $p.Name }
+}
+if ($badBom.Count) {
+  Write-Host ("  ✗ 这些脚本有中文但没有 UTF-8 BOM，PowerShell 5.1 会解析失败：" + ($badBom -join ', ')) -ForegroundColor Red
+  Write-Host "    修复：以 UTF-8 with BOM 重新保存。" -ForegroundColor Red
+  Remove-Item $pauseFile -Force -ErrorAction SilentlyContinue
+  exit 1
+}
+Write-Host "  ✓ BOM 检查通过" -ForegroundColor Green
+
+# ── 门禁 1：新代码必须能被 ESM 解析 ──
+Write-Host "语法门禁（ESM 解析）… $($names -join ', ')" -ForegroundColor Cyan
+foreach ($f in $files) {
+  $checkFile = Join-Path $env:TEMP ("dsh-pet-games-check-" + [guid]::NewGuid().ToString('N') + ".mjs")
+  Copy-Item $f.FullName $checkFile -Force
+  $checkOk = $false
+  try {
+    & node --check $checkFile 2>&1 | Out-Null
+    $checkOk = ($LASTEXITCODE -eq 0)
+  } catch { $checkOk = $false }
+  Remove-Item $checkFile -Force -ErrorAction SilentlyContinue
+  if (-not $checkOk) {
+    Write-Host ("  ✗ " + $f.Name + " 无法解析，已中止部署（线上版本未改动）") -ForegroundColor Red
+    Remove-Item $pauseFile -Force -ErrorAction SilentlyContinue
+    exit 1
+  }
+  Write-Host ("  " + $f.Name + "  语法 OK") -ForegroundColor Green
+}
 
 Write-Host "部署 lib/ → $target" -ForegroundColor Cyan
-# snapshot the currently-running (last known good) build before overwriting
+# 覆盖前先给"当前线上（最后已知可用）"打快照，失败时按它整体回滚
 $goodRoot = Join-Path $dshHome 'dsh-pet\plugin-good'
 $goodDir = $null
 if (Test-Path $target) {
   $stamp = (Get-Date).ToString('yyyyMMdd-HHmmss')
   $goodDir = Join-Path $goodRoot $stamp
   New-Item -ItemType Directory -Force -Path $goodDir | Out-Null
-  foreach ($f in @('index.js', 'client.js')) {
-    $src = Join-Path $target $f
-    if (Test-Path $src) { Copy-Item $src (Join-Path $goodDir $f) -Force }
+  foreach ($n in $names) {
+    $src = Join-Path $target $n
+    if (Test-Path $src) { Copy-Item $src (Join-Path $goodDir $n) -Force }
   }
   $all = Get-ChildItem $goodRoot -Directory | Sort-Object Name -Descending
   if ($all.Count -gt 5) { $all | Select-Object -Skip 5 | ForEach-Object { Remove-Item $_.FullName -Recurse -Force -ErrorAction SilentlyContinue } }
@@ -57,18 +102,21 @@ if (Test-Path $target) {
 function Restore-Previous {
   if (-not $goodDir) { Write-Host "  没有可用回滚快照" -ForegroundColor Red; return }
   Write-Host "  回滚到部署前版本…" -ForegroundColor Yellow
-  foreach ($f in @('index.js', 'client.js')) {
-    $src = Join-Path $goodDir $f
-    if (Test-Path $src) { Copy-Item $src (Join-Path $target $f) -Force }
+  foreach ($f in (Get-ChildItem $goodDir -File -Filter *.js)) {
+    Copy-Item $f.FullName (Join-Path $target $f.Name) -Force
   }
   try { & (Join-Path $root 'scripts\reload.ps1') | Out-Null } catch { }
   Write-Host "  已回滚（线上恢复为部署前版本）" -ForegroundColor Yellow
 }
 
-foreach ($f in @('index.js', 'client.js')) {
-  Copy-Item (Join-Path $root "lib\$f") (Join-Path $target $f) -Force
-  $ok = (Get-FileHash (Join-Path $root "lib\$f")).Hash -eq (Get-FileHash (Join-Path $target $f)).Hash
-  Write-Host ("  " + $f + "  " + $(if ($ok) { 'OK' } else { '失败' })) -ForegroundColor $(if ($ok) { 'Green' } else { 'Red' })
+$localHash = @{}
+foreach ($f in $files) {
+  Copy-Item $f.FullName (Join-Path $target $f.Name) -Force
+  $want = Get-CodeHash $f.FullName
+  $got = Get-CodeHash (Join-Path $target $f.Name)
+  $ok = ($want -eq $got)
+  $localHash[$f.Name] = $want
+  Write-Host ("  " + $f.Name + "  " + $(if ($ok) { 'OK' } else { '失败' })) -ForegroundColor $(if ($ok) { 'Green' } else { 'Red' })
   if (-not $ok) { Restore-Previous; Remove-Item $pauseFile -Force -ErrorAction SilentlyContinue; exit 1 }
 }
 
@@ -78,22 +126,34 @@ if (-not $NoReload) {
   try { & (Join-Path $root 'scripts\reload.ps1') } catch { $reloadOk = $false }
   if ($LASTEXITCODE -ne 0) { $reloadOk = $false }
 
-  # ── 门禁 2：重载后接口必须活着，否则自动回滚 ──
+  # ── 门禁 2a：重载后接口必须活着 ──
   $alive = $false
+  $body = $null
   for ($i = 0; $i -lt 10; $i++) {
     try {
       $r = Invoke-WebRequest $api -UseBasicParsing -TimeoutSec 4
-      if ($r.StatusCode -eq 200) { $alive = $true; break }
+      if ($r.StatusCode -eq 200) { $alive = $true; $body = $r.Content | ConvertFrom-Json; break }
     } catch { }
     Start-Sleep -Seconds 2
   }
-  if (-not $reloadOk -or -not $alive) {
-    Write-Host "  ✗ 部署后健康检查失败，自动回滚" -ForegroundColor Red
+  # ── 门禁 2b：线上自报的源码 hash 必须等于仓库 hash（SPEC-C2） ──
+  $sameBuild = $false
+  if ($alive -and $body.debug -and $body.debug.build) {
+    $bIndex = $body.debug.build.index.hash
+    $bClient = $body.debug.build.client.hash
+    $sameBuild = ($bIndex -eq $localHash['index.js']) -and ($bClient -eq $localHash['client.js'])
+    Write-Host ("  线上 hash: index=" + $bIndex + " client=" + $bClient) -ForegroundColor DarkGray
+    Write-Host ("  仓库 hash: index=" + $localHash['index.js'] + " client=" + $localHash['client.js']) -ForegroundColor DarkGray
+  }
+  if (-not $reloadOk -or -not $alive -or -not $sameBuild) {
+    Write-Host "  ✗ 部署后校验失败，自动回滚" -ForegroundColor Red
+    if (-not $alive) { Write-Host "    原因：重载后 /state 不可达" -ForegroundColor Red }
+    elseif (-not $sameBuild) { Write-Host "    原因：线上跑的不是仓库这版（hash 不一致）" -ForegroundColor Red }
     Restore-Previous
     Remove-Item $pauseFile -Force -ErrorAction SilentlyContinue
     exit 1
   }
-  Write-Host "  ✓ 接口健康" -ForegroundColor Green
+  Write-Host "  ✓ 接口健康 + 构建 hash 一致" -ForegroundColor Green
 }
 
 Remove-Item $pauseFile -Force -ErrorAction SilentlyContinue

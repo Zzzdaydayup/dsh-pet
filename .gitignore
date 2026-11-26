@@ -10,6 +10,9 @@ test/harness/client.js
 test/harness/_*
 test/out/
 
+# 任务闸门状态（task.ps1 / fix.ps1 / guard-save.ps1）
+.task/
+
 # 系统
 .DS_Store
 Thumbs.db

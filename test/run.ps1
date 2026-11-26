@@ -118,6 +118,32 @@ for ($i = 0; $i -lt 30; $i++) {
   Start-Sleep -Seconds 1
 }
 if ($ready) { Write-Host "  插件已就绪" -ForegroundColor DarkGray } else { Bad "插件未就绪（/state 30 秒内没有返回 200）" }
+
+# ── 自证版本（SPEC-C2）────────────────────────────────────────────────
+# 这一条是整个套件的地基：如果这条不绿，下面所有"PASS"都是在测别的代码。
+# 线上自报的 index.js / client.js 内容 hash 必须等于仓库文件的 hash。
+if ($ready) {
+  try {
+    $snap0 = (Invoke-WebRequest "$api/state" -UseBasicParsing -TimeoutSec 5).Content | ConvertFrom-Json
+    $idxRepo = (Get-FileHash (Join-Path $root 'lib\index.js') -Algorithm SHA256).Hash.ToLower().Substring(0, 16)
+    $cliRepo = (Get-FileHash (Join-Path $root 'lib\client.js') -Algorithm SHA256).Hash.ToLower().Substring(0, 16)
+    $idxLive = [string]$snap0.debug.build.index.hash
+    $cliLive = [string]$snap0.debug.build.client.hash
+    if ($idxLive -eq $idxRepo -and $cliLive -eq $cliRepo) {
+      Ok ("构建自证通过：index=" + $idxLive + " client=" + $cliLive)
+    } else {
+      Bad ("构建不自证！线上 index=" + $idxLive + " client=" + $cliLive + " / 仓库 index=" + $idxRepo + " client=" + $cliRepo + " → 先跑 scripts/deploy.ps1 再测")
+    }
+    $inst = $snap0.debug.instance
+    if ($inst -and $inst.active -eq $true) {
+      Ok ("单实例权威：active id=" + $inst.id)
+    } else {
+      Bad ("单实例权威异常：" + ($inst | ConvertTo-Json -Compress))
+    }
+  } catch {
+    Bad ("构建自证失败（读不到 /state.debug.build）：" + $_.Exception.Message.Split("`n")[0])
+  }
+}
 # 存档体检：库存种类 < 8 说明存档被清空过（曾因误用 /reset 发生），先恢复再跑测试
 $dshHomePre = if ($env:DSH_HOME) { $env:DSH_HOME } else { Join-Path $env:USERPROFILE ".dsh" }
 $savePre = Join-Path $dshHomePre "dsh-pet\sharkpig-games.json"

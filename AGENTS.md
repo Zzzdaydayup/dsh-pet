@@ -7,10 +7,17 @@
 
 1. **绝对不要手改** `~/.dsh/profiles/<name>/cordis.patch.yml`（Windows 是 `%USERPROFILE%\.dsh\profiles\<name>\cordis.patch.yml`）。
    曾有人在这里加了一行 `disabled: true` 又被打断，导致整个 DSH Web 起不来。
-   任何时候只通过 `dsh plugin` 命令改 profile。
+   任何时候只通过 `dsh plugin` 命令改 profile；唯一例外是 `scripts/reload.ps1` 的 disable/enable 窗口，它必须 `finally` 还原。
 2. **不要碰用户存档**：`~/.dsh/dsh-pet/sharkpig-games.json`。卸载/重装插件都不会动它。
+   测试/审计/自测一律走 `test/run.ps1`（自带备份+还原+指纹复核）或 `dryRun`；万一怀疑被污染，跑 `test/guard-save.ps1`。
 3. 装完必须**重启 `dsh web`** 才会生效（这是 Cordis 插件的加载时机）。
 4. 如果 DSH 起不来，先看第 5 节「故障处理」，不要乱删目录。
+5. **开工先读 [`docs/SPEC.md`](docs/SPEC.md)**。那页写的是不可协商的不变量（什么算"对"）。
+   对话历史会被压缩、会被忘；文件不会。压缩摘要只会留下"代码长什么样"，不会留下"用户要什么"。
+6. **`.ps1` 必须是 UTF-8 with BOM**。没有 BOM 时 PowerShell 5.1 按 ANSI 读中文，直接语法错误——
+   而且编辑工具保存时会悄悄丢掉 BOM，所以改完任何 `.ps1` 都要补回 BOM（`deploy.ps1` 会检查）。
+7. **一个"当前实例"只有一个权威**：`lib/lifecycle.js`。不要新增 `disposed` / 实例门 / 落盘令牌之类的第二套判定。
+
 
 ## 1. 环境探测（先做这个）
 
@@ -68,15 +75,30 @@ curl.exe -s http://127.0.0.1:3080/sharkpig-games/state
 **3.4 界面验证（需要用户动手）**：刷新 DSH 页面，右键点小猪，应出现三项：
 `🍅 番茄钟 / 🍖 猪猪食堂 / 🔔 勿扰：关`。
 
-## 4. 改代码后怎么验证
+## 4. 改代码后怎么验证（三层，缺一层等于没测）
 
 ```powershell
-powershell -File test/run.ps1 -Reload
+# ① 开任务：声明这一轮做什么、只许动哪些文件（越界会判红）
+powershell -File scripts/task.ps1 -Start -Objective "修 N38 点击被吞" -Files lib/index.js -Spec SPEC-A4
+
+# ② 部署：语法门禁 → 覆盖前快照 → 重载 → 校验线上 self-report 的源码 hash == 仓库 hash
+#     任何一步失败自动回滚，线上不会留坏版本
+powershell -File scripts/deploy.ps1
+
+# ③ 回归
+powershell -File test\run.ps1
 ```
 
-- **必须带 `-Reload`**：不带的话宿主段测的是「内存里已加载的旧代码」，改了 `lib/index.js` 也测不出来（这个坑踩过）。
-- 期望输出：`断言通过 71 项` + 宿主 22 项 + `===== 全部通过 =====`。
+- **别再只靠 `run.ps1 -Reload`**：它只能证明"某个版本"通过。现在 `run.ps1` 会读回
+  `/state.debug.build` 与仓库文件 hash 比对，不一致直接判红（`构建不自证`）。
+  历史事故的根源就是"改了代码，测的是内存里旧的那份，报绿"——这条断言把它堵死。
+- 期望输出：`断言通过 106 项` + `宿主断言通过 107 项` + `===== 全部通过 =====`，
+  并且开头有 `PASS 构建自证通过：index=… client=…` 和 `PASS 单实例权威：active id=…`。
 - 需要本机有 Chrome；可用 `CHROME_PATH` 指定。
+- 改的是"某个 bug"时走 `scripts/fix.ps1`：强制「一个假设 + 一个文件」，验证失败**自动回退**，
+  并把文件还原到开修前的字节。细则见 [`docs/BUGFIX.md`](docs/BUGFIX.md)。
+- 收尾：`scripts/task.ps1 -Check`（确认都在范围内）→ `scripts/task.ps1 -Close`。
+
 
 ## 5. 故障处理
 
@@ -102,11 +124,19 @@ dsh plugin --profile web remove dsh-pet-games
 
 | 路径 | 作用 |
 |---|---|
-| `lib/index.js` | 宿主半侧（路由、计时、状态机、存档） |
+| `docs/SPEC.md` | **不可协商的不变量**（什么算"对"）——开工先读这页 |
+| `docs/BUGFIX.md` | 修 bug 的纪律：一个假设、一个文件、失败回退 |
+| `lib/index.js` | 宿主半侧（路由、计时、状态机、宠物桥接） |
+| `lib/lifecycle.js` | 唯一的「当前实例」权威（所有门都问它） |
+| `lib/mood.js` | 心情/阈值/回滞/强制状态/碎碎念门禁（纯函数） |
 | `lib/client.js` | 浏览器半侧（面板 UI、样式、交互） |
 | `assets/food/*.png` | 12 种食材插图（由宿主 `/pic/` 提供） |
 | `cordis.patch.yml` | bundle patch：把插件挂进配置树 |
-| `test/run.ps1` | 回归：前端真机 harness + 宿主 API |
+| `test/run.ps1` | 回归：前端真机 harness + 宿主 API + 构建自证 |
+| `test/guard-save.ps1` | 存档守卫：判定/修复被测试污染的存档 |
 | `test/harness/` | 无头 Chrome 跑的测试页（含 React UMD） |
+| `scripts/task.ps1` | 任务闸门：目标 + 允许改动的文件清单 |
+| `scripts/fix.ps1` | 修 bug：单假设 + 单文件 + 失败自动回退 |
+| `scripts/deploy.ps1` | 部署：语法门禁 + 快照 + 重载 + 构建 hash 自证 + 失败回滚 |
 | `scripts/install.ps1` | 一键安装 |
 | `CHANGELOG-optimization.md` | 逐轮改动记录 |
