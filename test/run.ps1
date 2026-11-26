@@ -606,6 +606,14 @@ if ($petNow -and $petNow.Locked -eq $false) {
   PostJson 'reset' '{}' | Out-Null
   Start-Sleep -Milliseconds 1200
 
+  # 等喂食收尾动作（进食/回味）播完：否则姿态进入前要等它，用例窗口会被拖爆（顺序依赖）
+  $wdDeadline = (Get-Date).AddSeconds(14)
+  do {
+    Start-Sleep -Milliseconds 400
+    $wp = Get-PetSnap
+    $wpBusy = ($wp -and ($wp.Clip.Contains("回味") -or $wp.Clip.Contains("进食")))
+  } while ((Get-Date) -lt $wdDeadline -and $wpBusy)
+
   # ── 循环重播节奏（巡检化之后不能打乱 loopMs） ──
   # 不能再用「环里条数相减」：环形只有 20 条，别的日志会把它挤出去 → 假红。
   # 改成按时间窗过滤：只数「本次采样窗口内」的循环投递。
