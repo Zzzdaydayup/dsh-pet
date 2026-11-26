@@ -19,6 +19,12 @@
 # 目的：把"随手改"变成"先声明范围、再动手"。
 
 $ErrorActionPreference = 'Stop'
+# 允许两种写法：-Files a,b（用 powershell -File 调用时的常见形态，会被当成一个字符串）
+# 以及 -Files a -Files b。统一拆开、去空白。
+$Files = @($Files |
+  ForEach-Object { ("$_").Split(',') } |
+  ForEach-Object { $_.Trim() } |
+  Where-Object { $_ })
 $repo = Split-Path $PSScriptRoot -Parent
 $taskDir = Join-Path $repo '.task'
 $taskFile = Join-Path $taskDir 'current.json'
@@ -61,7 +67,7 @@ if ($Start) {
     exit 1
   }
   if (-not $Objective) {
-    Write-Host "必须写清目标：-Start -Objective \"这一轮只做什么\" [-Files lib/index.js,docs/SPEC.md] [-Spec SPEC-A1]" -ForegroundColor Red
+    Write-Host "必须写清目标：-Start -Objective '这一轮只做什么' [-Files lib/index.js,docs/SPEC.md] [-Spec SPEC-A1]" -ForegroundColor Red
     exit 1
   }
   if (@($Files).Count -eq 0) {
@@ -93,7 +99,7 @@ if ($Start) {
 
 if (-not $task) {
   Write-Host "当前没有任务。" -ForegroundColor Yellow
-  Write-Host "开工前先跑：powershell -File scripts/task.ps1 -Start -Objective \"...\" -Files lib/index.js" -ForegroundColor Yellow
+  Write-Host "开工前先跑：powershell -File scripts/task.ps1 -Start -Objective '...' -Files lib/index.js" -ForegroundColor Yellow
   if ($Check) { exit 1 }
   exit 0
 }

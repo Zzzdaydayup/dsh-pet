@@ -64,7 +64,7 @@ if ($Pass) {
 
 # ── 验证 ────────────────────────────────────────────────────────────
 if ($Verify) {
-  if (-not $fix) { Write-Host "先开修：-Issue N1 -Hypothesis \"...\" -File lib/index.js" -ForegroundColor Yellow; exit 1 }
+  if (-not $fix) { Write-Host "先开修：-Issue N1 -Hypothesis '...' -File lib/index.js" -ForegroundColor Yellow; exit 1 }
   Write-Host ("验证 " + $fix.issue + "：" + $fix.file) -ForegroundColor Cyan
   $deployOk = $false
   Write-Host "  [1/2] 部署（语法 + 构建 hash + 健康）…" -ForegroundColor DarkGray
@@ -108,7 +108,7 @@ if ($fix) {
 
 if (-not $Issue -or -not $Hypothesis -or -not $relFile) {
   Write-Host "开修必须三件事齐全：" -ForegroundColor Red
-  Write-Host "  -Issue N38 -Hypothesis \"旧实例抢鼠标，导致点击被吞\" -File lib/index.js" -ForegroundColor Red
+  Write-Host "  -Issue N38 -Hypothesis '旧实例抢鼠标，导致点击被吞' -File lib/index.js" -ForegroundColor Red
   Write-Host ""
   Write-Host "「假设」是必填的：它必须能被这次验证证伪。写不出假设，说明还没定位，别改代码。" -ForegroundColor Yellow
   exit 1
