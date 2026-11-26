@@ -112,7 +112,7 @@ curl -X POST http://127.0.0.1:3080/sharkpig-games/settings \
 ## 开发
 
 ```bash
-# 回归：前端真机 71 项 + 宿主 API 22 项
+# 回归：前端真机 106 项 + 宿主 API 109/110 项（含 SPEC 不变量断言）
 powershell -File test/run.ps1           # 只测前端与现有接口
 powershell -File test/run.ps1 -Reload   # 改了 lib/index.js 之后必须带 -Reload
 ```
