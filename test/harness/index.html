@@ -117,5 +117,185 @@
 
 <script src="client.js"></script>
 <script src="test.js"></script>
+<script>
+/* 本轮三个客户端修复（BUGFIX-TASKS：B 的客户端部分 / C / D）的补充断言。
+   test.js 跑完会把 document.title 定成 DONE/FAILED，这里监听 title 变化后接着跑；
+   结果按同样的 PASS/FAIL 行格式追加进 #results，run.ps1 照常统计（断言数 106 → 111）。 */
+(function () {
+  var out = [];
+  var baseText = '';
+  // 每出一条断言就写回 #results：虚拟时间预算万一在收尾前到点，已跑出的断言也不会丢
+  function flush() {
+    try {
+      var el = document.getElementById('results');
+      if (el) el.textContent = baseText + '\n' + out.join('\n');
+    } catch (e) { /* ignore */ }
+  }
+  function pass(n, e) { out.push('PASS  ' + n + (e ? '  [' + e + ']' : '')); flush(); }
+  function fail(n, e) { out.push('FAIL  ' + n + (e ? '  [' + e + ']' : '')); flush(); }
+  function check(n, c, e) { (c ? pass : fail)(n, e); }
+  function wait(ms) { return new Promise(function (r) { setTimeout(r, ms); }); }
+  function one(sel) { return document.querySelector(sel); }
+  function all(sel) { return Array.prototype.slice.call(document.querySelectorAll(sel)); }
+  function text(el) { return el ? String(el.textContent || '') : '无'; }
+  function calls(path) { return window.__calls.filter(function (c) { return c.url.indexOf(path) >= 0; }); }
+  function click(el) {
+    if (!el) return false;
+    ['pointerdown', 'mousedown', 'mouseup', 'click'].forEach(function (type) {
+      el.dispatchEvent(new MouseEvent(type, { bubbles: true }));
+    });
+    return true;
+  }
+  function key(k, extra) {
+    window.dispatchEvent(new KeyboardEvent('keydown', Object.assign({ key: k, bubbles: true }, extra || {})));
+  }
+  function poke() {
+    var el = document.querySelector('.dsh-pet-root') || document.body;
+    try { el.dispatchEvent(new PointerEvent('pointerdown', { bubbles: true })); } catch (e) { /* ignore */ }
+  }
+  async function until(fn, timeout, step) {
+    var t0 = Date.now();
+    while (true) {
+      var v = fn();
+      if (v) return v;
+      if (Date.now() - t0 >= timeout) return fn();
+      await wait(step || 20);
+    }
+  }
+  function feedBtn(label) {
+    return all('.spg-actions .spg-btn').filter(function (b) { return text(b).indexOf(label) >= 0; })[0];
+  }
+
+  // 计数桩：记录每次 /state 请求的发起时刻（验证「面板打开瞬间强刷」和「收起时轮询间隔」）
+  var realFetch = window.fetch;
+  window.__pullLog = [];
+  window.fetch = function (url, opts) {
+    try { if (String(url).indexOf('/state') >= 0) window.__pullLog.push(Date.now()); } catch (e) { /* ignore */ }
+    return realFetch(url, opts);
+  };
+
+  async function phase2() {
+    // 清场：test.js 结束时面板是开着的
+    key('Escape');
+    await until(function () { return !one('.spg'); }, 600);
+
+    // ---------- 1) 面板收起时 800ms 档轮询 + 面板打开瞬间强刷 /state ----------
+    window.__state = window.__mkState({ openAt: 0, openPanel: 'pomodoro', phase: 'idle' });
+    // 关面板后测「下一次 /state 多久来」：改后 ~1s（800ms 档按 1s 的 interval 走），改前 ~3s
+    window.__pullLog.length = 0;
+    var tClose = Date.now();
+    var firstGap = await until(function () {
+      return window.__pullLog.length ? window.__pullLog[0] - tClose : 0;
+    }, 1300, 20);
+    // 此刻刚好落地一次轮询：下一拍在 ~1s 后，这时开面板不会被自然轮询误判成「立即刷新」
+    var base = window.__pullLog.length;
+    var t0 = Date.now();
+    key('p', { ctrlKey: true, altKey: true });   // 热键开面板：不走 poke 的即时拉取，能干净地测「打开瞬间」
+    var latency = -1;
+    for (var i = 0; i < 25 && latency < 0; i++) {
+      await wait(10);
+      if (window.__pullLog.length > base) latency = window.__pullLog[base] - t0;
+    }
+    var opened = !!one('.spg');
+    check('面板收起时轮询走 ≤800ms 档，且面板一打开立刻强刷 /state',
+      !!firstGap && firstGap > 0 && firstGap <= 1200 && opened && latency >= 0 && latency <= 250,
+      '收起后首次轮询 ' + firstGap + 'ms（改前 ~3000ms）；打开瞬间 latency=' + latency + 'ms 面板=' + opened);
+
+    // ---------- 2) 喂食成功 → 关闭详情回列表 ----------
+    key('Escape');
+    await until(function () { return !one('.spg'); }, 600);
+    window.__failFeed = false;
+    window.__state = window.__mkState({ openAt: Date.now() + 1000, openPanel: 'canteen', phase: 'idle' });
+    window.__state.inventory['snack.corn'] = 2;
+    poke();
+    await until(function () { return one('.spg') && one('.spg-sign'); }, 2000);
+    click(one('.spg-sign'));
+    await until(function () { return !!one('.spg-detail'); }, 900);
+    var fb = feedBtn('喂给它');
+    var feedBefore = calls('/feed').length;
+    if (fb) click(fb);
+    await until(function () { return !one('.spg-detail'); }, 1000);
+    check('喂食成功 → 立刻关闭详情回到列表',
+      !!fb && calls('/feed').length === feedBefore + 1 && !one('.spg-detail') && all('.spg-actions .spg-btn').length === 1,
+      'feed=' + (calls('/feed').length - feedBefore) + ' 详情=' + !!one('.spg-detail') + ' 按钮栏=' + all('.spg-actions .spg-btn').length + ' 木牌=' + all('.spg-sign').length);
+
+    // ---------- 3) 喂食失败 → 保持详情并显示原因 ----------
+    window.__failFeed = true;
+    click(one('.spg-sign'));
+    await until(function () { return !!one('.spg-detail'); }, 900);
+    var fb2 = feedBtn('喂给它');
+    var feedBefore2 = calls('/feed').length;
+    if (fb2) click(fb2);
+    await until(function () { return !!one('.spg-note'); }, 1000);
+    var noteTxt = text(one('.spg-note'));
+    check('喂食失败 → 保留详情并显示原因',
+      !!fb2 && calls('/feed').length === feedBefore2 + 1 && !!one('.spg-detail') && noteTxt.length > 0,
+      '详情=' + !!one('.spg-detail') + ' feed=' + (calls('/feed').length - feedBefore2) + ' 原因=' + noteTxt);
+    window.__failFeed = false;
+
+    // ---------- 4) 点「放桌上」：同一拍关面板 + 进入投放态 ----------
+    function placeCount() {
+      return calls('/feed').filter(function (c) { return c.body && c.body.mode === 'place'; }).length;
+    }
+    var pb = feedBtn('放桌上');
+    var placeBeforeClick = placeCount();
+    var syncPanel = null;
+    var syncHint = null;
+    if (pb) {
+      // React 18 的离散更新默认在微任务里提交；用 flushSync 强制同步提交，才能验证「同一拍」
+      var flushed = false;
+      try {
+        if (window.ReactDOM && window.ReactDOM.flushSync) {
+          window.ReactDOM.flushSync(function () { click(pb); });
+          flushed = true;
+        }
+      } catch (e) { /* 回退到普通点击 */ }
+      if (!flushed) click(pb);
+    }
+    syncPanel = !!one('.spg');
+    syncHint = !!one('.spg-placehint');
+    var syncFeed = placeCount() - placeBeforeClick;
+    await wait(80);   // 等投放态的 window 监听挂上（effect 在提交后跑）
+    var hintNow = one('.spg-placehint');
+    check('点「放桌上」同一拍关面板并进入投放态（which=null + placing）',
+      !!pb && syncPanel === false && syncHint === true && syncFeed === 0 && !!hintNow,
+      '同拍 面板=' + syncPanel + ' 提示=' + syncHint + ' 未发/feed=' + (syncFeed === 0) + '；80ms 后 面板=' + !!one('.spg') + ' 提示=' + !!hintNow + ' 文案=' + text(hintNow));
+
+    // ---------- 5) 投放态点桌面：真的发出一次 mode:'place' ----------
+    var placeCallsBefore = calls('/feed').filter(function (c) { return c.body && c.body.mode === 'place'; }).length;
+    document.body.dispatchEvent(new PointerEvent('pointerdown', { bubbles: true, clientX: 640, clientY: 300 }));
+    await until(function () {
+      return calls('/feed').filter(function (c) { return c.body && c.body.mode === 'place'; }).length > placeCallsBefore;
+    }, 1000);
+    var placeCalls = calls('/feed').filter(function (c) { return c.body && c.body.mode === 'place'; });
+    check('投放态点桌面 → 真的发出一次 mode:place（/feed）',
+      placeCalls.length === placeCallsBefore + 1,
+      'mode=place 次数=' + (placeCalls.length - placeCallsBefore) + ' body=' + JSON.stringify(placeCalls[placeCalls.length - 1] ? placeCalls[placeCalls.length - 1].body : null));
+  }
+
+  var started = false;
+  function begin() {
+    if (started) return;
+    started = true;
+    try {
+      var el = document.getElementById('results');
+      baseText = el ? String(el.textContent || '') : '';
+    } catch (e) { /* ignore */ }
+    phase2().catch(function (e) { fail('新增断言执行异常', String((e && e.message) || e)); });
+  }
+  var titleEl = document.querySelector('title');
+  if (titleEl && window.MutationObserver) {
+    new MutationObserver(function () {
+      if (document.title === 'DONE' || document.title === 'FAILED') begin();
+    }).observe(titleEl, { childList: true, characterData: true, subtree: true });
+  }
+  var poll = window.setInterval(function () {
+    if (document.title === 'DONE' || document.title === 'FAILED') {
+      window.clearInterval(poll);
+      begin();
+    }
+  }, 500);
+})();
+</script>
 </body>
 </html>
