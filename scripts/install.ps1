@@ -55,6 +55,15 @@ $dump2 = dsh --profile $Profile --dump-config 2>&1 | Out-String
 if ($dump2 -match 'dsh-pet-games') { Ok '配置树里已有 dsh-pet-games' }
 else { Write-Host '  配置树里没找到 dsh-pet-games，安装可能失败' -ForegroundColor Red; exit 1 }
 
+Step '安装 git 钩子（提交前门禁）'
+# .git/hooks 不进版本库：clone 之后必须装一次，否则「提交前必跑门禁」会静默失效
+try {
+  & powershell -NoProfile -ExecutionPolicy Bypass -File (Join-Path $PSScriptRoot 'install-hooks.ps1') -Repo $repoRoot
+  if ($LASTEXITCODE -ne 0) { Write-Host '  钩子安装失败（不影响插件运行，但提交前门禁不会生效）' -ForegroundColor Yellow }
+} catch {
+  Write-Host ('  钩子安装异常：' + $_.Exception.Message.Split("`n")[0]) -ForegroundColor Yellow
+}
+
 Step '下一步（要你手动做）'
 Write-Host '  1. 重启 dsh web（Ctrl+C 后重新运行）' -ForegroundColor Yellow
 Write-Host '  2. 验证接口：' -ForegroundColor Yellow

@@ -11,7 +11,7 @@ powershell -File D:\pet\dsh-pet-games\scripts\deploy.ps1
 它做五件事：
 
 1. **语法门禁**：把新的 `lib\index.js` 复制成 `.mjs` 跑 `node --check`，**解析不过直接中止**（线上一个字节都不动）
-2. **快照当前在跑的版本** → `~\.dsh\dsh-pet\plugin-good\<时间戳>\`（保留最近 5 版，供回滚）
+2. **快照当前在跑的版本** → `~\.dsh\dsh-pet\plugin-good\<时间戳>\`（保留最新 5 版，供回滚）
 3. 复制 `lib\*.js` 到 profile，并逐文件核对哈希
 4. 调用 `scripts\reload.ps1`：重载插件 → 检查 `debug.moodAnim.lastTickError`
 5. **健康门禁**：探活 10 次，接口不 200 → **自动回滚到第 2 步的快照**并重新重载
@@ -32,7 +32,7 @@ powershell -File D:\pet\dsh-pet-games\scripts\deploy.ps1
 
 | 症状 | 动作 |
 |---|---|
-| 连续 3 次探活失败（5s 一次）/ 近 2 分钟有 tick 异常 | 回滚到最近 good 版本 → 重载插件 → 再探活（最多 3 次，15/30/60 秒退避） |
+| 连续 3 次探活失败（5s 一次）/ 近 2 分钟有 tick 异常 | 回滚到最新 good 版本 → 重载插件 → 再探活（最多 3 次，15/30/60 秒退避） |
 | 端口 3080 不监听（dsh web 挂了） | 恢复 good 文件 → `node bin.js web --no-open` 拉起（输出落 `dsh-web.log` / `dsh-web.err.log`）→ 等 90 秒 |
 | 已有 dsh 进程在启动中 | 只等端口，不重复拉起 |
 
@@ -54,7 +54,7 @@ powershell -File D:\pet\dsh-pet-games\scripts\restart-dsh-detached.ps1 -DelaySec
 | `pose.phaseAt` / `pose.clipAt` | **最后一次相位/片段变更的时间戳**（判断“进入段实播多久”“循环有没有真的播”） |
 | `pose.blocked` | 被别人的锁挡住时的 `{by:'lock', since}`（番茄钟站岗期间会出现） |
 | `lastPoseFail` | 真正的投递失败（`lock-required` 不算，那是正常让路） |
-| `lastPetError` / `lastTickError` | 最近一次宠物 HTTP 失败 / tick 异常 |
+| `lastPetError` / `lastTickError` | 最后一次宠物 HTTP 失败 / tick 异常 |
 
 
 ## 3. 测试（会改存档，非必要别跑）

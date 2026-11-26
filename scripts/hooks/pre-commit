@@ -1,0 +1,5 @@
+#!/bin/sh
+# 提交前门禁（neat-freak 机械子集 + BOM + ESM 语法 + 任务范围）
+# 由 scripts/install-hooks.ps1 安装到 .git/hooks/pre-commit
+# 不要用 --no-verify 绕过：那等于关掉这整套流程。
+powershell -NoProfile -ExecutionPolicy Bypass -File "$(git rev-parse --show-toplevel)/scripts/precommit.ps1"

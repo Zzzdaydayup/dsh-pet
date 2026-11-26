@@ -1,0 +1,91 @@
+﻿# precommit.ps1 —— 提交前门禁（由 .git/hooks/pre-commit 自动调用）
+#
+# 依次跑：
+#   ① BOM：scripts/、test/ 下含非 ASCII 的 .ps1 必须是 UTF-8 with BOM
+#   ② doc-gate：AGENTS.md / docs/*.md 的机械校验（尺寸 / 相对时间 / 路径 / 反膨胀 / 脱敏）
+#   ③ node --check：lib/*.js 必须能被 ESM 解析
+#   ④ task.ps1 -Check：改动必须在当前任务允许的文件清单内（没有 .task/current.json 则跳过）
+#
+# 任一失败：exit 1，git commit 被拒绝。
+$ErrorActionPreference = 'Stop'
+$root = Split-Path $PSScriptRoot -Parent
+$failed = @()
+
+function Get-Rel([string]$abs) { return $abs.Substring($root.Length + 1).Replace('\', '/') }
+
+# ── ① BOM 门禁 ───────────────────────────────────────────────────────
+$psFiles = @()
+foreach ($d in @('scripts', 'test')) {
+  $dir = Join-Path $root $d
+  if (Test-Path -LiteralPath $dir) {
+    $psFiles += @(Get-ChildItem -LiteralPath $dir -Recurse -File -Filter *.ps1)
+  }
+}
+$badBom = @()
+foreach ($p in $psFiles) {
+  $bytes = [IO.File]::ReadAllBytes($p.FullName)
+  $hasBom = ($bytes.Length -ge 3 -and $bytes[0] -eq 0xEF -and $bytes[1] -eq 0xBB -and $bytes[2] -eq 0xBF)
+  if ($hasBom) { continue }
+  $hasNonAscii = $false
+  foreach ($b in $bytes) {
+    if ($b -gt 0x7F) { $hasNonAscii = $true; break }
+  }
+  if ($hasNonAscii) { $badBom += (Get-Rel $p.FullName) }
+}
+if ($badBom.Count -gt 0) {
+  Write-Host '✗ BOM：这些脚本含中文却没有 UTF-8 BOM（PowerShell 5.1 会解析失败）：' -ForegroundColor Red
+  foreach ($p in $badBom) { Write-Host ('    ' + $p) -ForegroundColor Red }
+  Write-Host '    修复：以 UTF-8 with BOM 重新保存。' -ForegroundColor Red
+  $failed += 'BOM'
+} else {
+  Write-Host ('✓ BOM：{0} 个 .ps1 通过' -f $psFiles.Count) -ForegroundColor Green
+}
+
+# ── ② doc-gate ───────────────────────────────────────────────────────
+Write-Host 'doc-gate（AGENTS.md / docs）…' -ForegroundColor Cyan
+& powershell -NoProfile -ExecutionPolicy Bypass -File (Join-Path $root 'scripts\doc-gate.ps1')
+if ($LASTEXITCODE -ne 0) { $failed += 'doc-gate' }
+
+# ── ③ ESM 语法门禁 ───────────────────────────────────────────────────
+$libDir = Join-Path $root 'lib'
+$jsFiles = @()
+if (Test-Path -LiteralPath $libDir) {
+  $jsFiles = @(Get-ChildItem -LiteralPath $libDir -File -Filter *.js)
+}
+$badSyntax = @()
+foreach ($f in $jsFiles) {
+  $code = 1
+  try {
+    & node --check $f.FullName
+    $code = $LASTEXITCODE
+  } catch {
+    Write-Host ('✗ 跑不了 node --check（' + $_.Exception.Message + '）') -ForegroundColor Red
+    $code = 127
+  }
+  if ($code -ne 0) { $badSyntax += $f.Name }
+}
+if ($badSyntax.Count -gt 0) {
+  foreach ($n in $badSyntax) { Write-Host ('✗ 语法：lib/' + $n + ' 无法被 ESM 解析') -ForegroundColor Red }
+  $failed += '语法'
+} else {
+  Write-Host ('✓ node --check：{0} 个 lib/*.js 通过' -f $jsFiles.Count) -ForegroundColor Green
+}
+
+# ── ④ 任务范围门禁 ───────────────────────────────────────────────────
+$taskFile = Join-Path $root '.task\current.json'
+if (Test-Path -LiteralPath $taskFile) {
+  & powershell -NoProfile -ExecutionPolicy Bypass -File (Join-Path $root 'scripts\task.ps1') -Check
+  if ($LASTEXITCODE -ne 0) { $failed += '任务范围' }
+} else {
+  Write-Host '· 没有 .task/current.json，跳过任务范围检查' -ForegroundColor DarkGray
+}
+
+# ── 结论 ─────────────────────────────────────────────────────────────
+if ($failed.Count -gt 0) {
+  Write-Host ''
+  Write-Host ('✗ precommit 失败：' + ($failed -join ' / ')) -ForegroundColor Red
+  exit 1
+}
+Write-Host ''
+Write-Host '✓ precommit 通过' -ForegroundColor Green
+exit 0

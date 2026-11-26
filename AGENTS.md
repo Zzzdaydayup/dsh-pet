@@ -98,6 +98,8 @@ powershell -File test\run.ps1
 - 改的是"某个 bug"时走 `scripts/fix.ps1`：强制「一个假设 + 一个文件」，验证失败**自动回退**，
   并把文件还原到开修前的字节。细则见 [`docs/BUGFIX.md`](docs/BUGFIX.md)。
 - 收尾：`scripts/task.ps1 -Check`（确认都在范围内）→ `scripts/task.ps1 -Close`。
+- 提交前会自动跑 `scripts/precommit.ps1`（BOM / doc-gate / ESM 语法 / 任务范围）；
+  `.git/hooks/pre-commit` 会拦下不达标的提交，别用 `--no-verify` 绕过。
 
 
 ## 5. 故障处理
@@ -138,5 +140,9 @@ dsh plugin --profile web remove dsh-pet-games
 | `scripts/task.ps1` | 任务闸门：目标 + 允许改动的文件清单 |
 | `scripts/fix.ps1` | 修 bug：单假设 + 单文件 + 失败自动回退 |
 | `scripts/deploy.ps1` | 部署：语法门禁 + 快照 + 重载 + 构建 hash 自证 + 失败回滚 |
-| `scripts/install.ps1` | 一键安装 |
+| `scripts/install.ps1` | 一键安装（含自动装 git 钩子） |
+| `scripts/install-hooks.ps1` | 安装 `.git/hooks/pre-commit`（钩子不进版本库，clone 后必跑一次） |
+| `scripts/precommit.ps1` | 提交前门禁：BOM / doc-gate / ESM 语法 / 任务范围 |
+| `scripts/doc-gate.ps1` | neat-freak 机械子集：文档尺寸、相对时间词、路径真实性、反膨胀、脱敏 |
+| `scripts/hooks/pre-commit` | 钩子权威副本（进版本库，由 install-hooks 安装到 `.git/hooks/`） |
 | `CHANGELOG-optimization.md` | 逐轮改动记录 |

@@ -51,6 +51,13 @@ if ($Abort) {
 # ── 通过并提交 ──────────────────────────────────────────────────────
 if ($Pass) {
   if (-not $fix) { Write-Host "没有在修的 bug。" -ForegroundColor Yellow; exit 1 }
+  # 提交前门禁：BOM / doc-gate / ESM 语法 / 任务范围。失败就拒绝提交（不许 --no-verify）。
+  Write-Host "提交前门禁（scripts\precommit.ps1）…" -ForegroundColor Cyan
+  & powershell -NoProfile -ExecutionPolicy Bypass -File (Join-Path $repo 'scripts\precommit.ps1')
+  if ($LASTEXITCODE -ne 0) {
+    Write-Host "  ✗ 提交前门禁未通过，拒绝提交。先修好上面报的项；不要用 --no-verify 绕过。" -ForegroundColor Red
+    exit 1
+  }
   & git -C $repo add -- $fix.file
   if ($LASTEXITCODE -ne 0) { Write-Host "git add 失败" -ForegroundColor Red; exit 1 }
   $msg = "fix(" + $fix.issue + "): " + $fix.hypothesis
