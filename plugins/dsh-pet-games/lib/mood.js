@@ -90,7 +90,8 @@ export function reconcileMood(canteen, now, opts) {
 export const MOOD_ANIM = {
   // 好饱三段是同一段 10 秒母片切出来的（进入 3.75s / 循环 3.58s / 退出 1.74s），时长按实际片子设，衔接才不空转
   full: { enter: '状态-好饱-进入', loop: '状态-好饱-循环', exit: '状态-好饱-退出', enterMs: 3755, loopMs: 7135, exitMs: 1715 },
-  faint: { enter: '状态-昏迷-进入', loop: '状态-昏迷-循环', exit: '状态-昏迷-退出', enterMs: 3965, loopMs: 3965, exitMs: 1835 },
+  // 2026-11-27：昏迷改成 11-22 原片（晕倒+星星）重做，三段都是 4.04s；exitMs 从 1835 → 4000，否则醒来只播一半
+  faint: { enter: '状态-昏迷-进入', loop: '状态-昏迷-循环', exit: '状态-昏迷-退出', enterMs: 3965, loopMs: 3965, exitMs: 4000 },
 };
 
 // ---------------------------------------------------------------- 碎碎念（P3）
