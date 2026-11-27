@@ -713,15 +713,20 @@ if ($petNow -and $petNow.Locked -eq $false) {
       Bad ("mutter " + $mg.n + " → " + ($mr.gate | ConvertTo-Json -Compress))
     }
   }
-  # 节流状态：好饿时 nextAt 有值、lastMutterAt 为空（12–25 分钟内不该刷屏）
+  # 节流状态：好饿时 nextAt 有值、且**这 1.2 秒内没有新的一次碎碎念**
+  # 原判据是 "$null -eq lastMutterAt"，但那是**环境状态**：如果本小时内宠物的心情本来就一直饿，
+  # 它可能已经碎碎念过（hourly=1），断言就会假红。改成自包含：先记下 grant 之前的 lastMutterAt，
+  # 只断言它在这 1.2 秒里"没有变新"——这正是"节流"的语义。
   PostJson 'reset' '{}' | Out-Null
+  $mutterClockBefore = (GetState).canteen.lastMutterAt
   PostJson 'grant' @{ key = 'snack.corn'; n = 1; satiety = 30; thirst = 50 } | Out-Null
   Start-Sleep -Milliseconds 1200
   $ms1 = GetState
-  if ($ms1.canteen.mood.code -eq 'hungry' -and $null -ne $ms1.debug.mutter -and [long]$ms1.debug.mutter.nextAt -gt 0 -and $ms1.debug.mutter.hourly -le 3 -and $null -eq $ms1.canteen.lastMutterAt) {
-    Ok "碎碎念节流时钟已就位（好饿且未刷屏）"
+  $mutterUnchanged = ($null -eq $ms1.canteen.lastMutterAt) -or ("$($ms1.canteen.lastMutterAt)" -eq "$mutterClockBefore")
+  if ($ms1.canteen.mood.code -eq 'hungry' -and $null -ne $ms1.debug.mutter -and [long]$ms1.debug.mutter.nextAt -gt 0 -and $ms1.debug.mutter.hourly -le 3 -and $mutterUnchanged) {
+    Ok "碎碎念节流时钟已就位（好饿且 1.2s 内未刷屏）"
   } else {
-    Bad ("碎碎念节流 → mood=" + $ms1.canteen.mood.code + " mutter=" + ($ms1.debug.mutter | ConvertTo-Json -Compress) + " lastMutterAt=" + $ms1.canteen.lastMutterAt)
+    Bad ("碎碎念节流 → mood=" + $ms1.canteen.mood.code + " mutter=" + ($ms1.debug.mutter | ConvertTo-Json -Compress) + " lastMutterAt=" + $ms1.canteen.lastMutterAt + "（grant 前=" + $mutterClockBefore + "）")
   }
   PostJson 'reset' '{}' | Out-Null
 
