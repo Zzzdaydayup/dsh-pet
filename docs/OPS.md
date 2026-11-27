@@ -104,3 +104,33 @@ node D:\pet\dsh-pet-games\scripts\measure-cadence.cjs full 18
 | 面板打不开 | 浏览器强刷 `Ctrl+Shift+R`（客户端脚本有缓存） |
 | 插件整个没反应 | `watchdog.log` 最后几行；`Get-NetTCPConnection -LocalPort 3080` |
 | 怀疑代码坏了 | `plugin-good\<最新>` 里是上一版可用代码，可直接拷回 profile |
+
+## 6. 发布（push 到 GitHub）
+
+仓库**已有 7 个提交、历史完整**，并且已经在本地做了两份可移植副本：
+
+| 位置 | 是什么 |
+|---|---|
+| `D:\pet\repos\dsh-pet-games.git` | 本地裸镜像（`git remote add mirror <path>` 后 `git push mirror main` 可更新） |
+| `D:\pet\dsh-pet-games.bundle` | `git bundle`（单文件、含全部历史；`git bundle verify` 通过） |
+
+`.git/config` 里 `origin` 已指向 `git@github.com:Zzzdaydayup/dsh-pet-games.git`，但**该仓库尚不存在**，
+所以 `git push` 目前返回 `ERROR: Repository not found.`。发布只需要三步：
+
+```powershell
+# 1. 在 GitHub 建一个空仓库（不要勾 README/.gitignore，避免非快进）
+#    https://github.com/new  →  Repository name: dsh-pet-games  →  Public/Private 自选
+
+# 2. 直接用现成的 origin 推送（SSH 已配好：~/.ssh/config 指定 id_ed25519_dshpet + connect.exe 绝对路径）
+cd D:\pet\dsh-pet-games
+git push -u origin main
+
+# 3. 验证
+git ls-remote --heads origin
+```
+
+> 注：这台机器的 `~/.ssh/config` 原本把 `github.com` 指向 `connect -H 127.0.0.1:11888`，
+> 但 `connect` 不在 PATH 里（实际在 `C:\Program Files\Git\mingw64\bin\connect.exe`），
+> 会让所有 `git fetch/push` 直接失败。已修成绝对路径 + 显式 `IdentityFile`。
+>
+> 若只想从 bundle 恢复一份：`git clone D:\pet\dsh-pet-games.bundle dsh-pet-games`
