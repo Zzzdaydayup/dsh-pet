@@ -71,6 +71,17 @@ if ($badSyntax.Count -gt 0) {
   Write-Host ('✓ node --check：{0} 个 lib/*.js 通过' -f $jsFiles.Count) -ForegroundColor Green
 }
 
+# ── ③b 模块加载自检（node --check 验不出的引用错误在这里暴露）─────────
+# 2026-11-27 事故：一次批量改 import 的正则跨块吞掉了 node:fs / fileURLToPath / Lifecycle，
+# 语法全绿但插件激活不了（/state 404）。load-plugin.mjs 用桩 ctx 真跑一次 apply()。
+$loader = Join-Path $root 'test\load-plugin.mjs'
+if (Test-Path -LiteralPath $loader) {
+  & node $loader
+  if ($LASTEXITCODE -ne 0) { $failed += '模块加载' }
+} else {
+  Write-Host '· 没有 test/load-plugin.mjs，跳过模块加载自检（建议补上）' -ForegroundColor DarkGray
+}
+
 # ── ④ 任务范围门禁 ───────────────────────────────────────────────────
 $taskFile = Join-Path $root '.task\current.json'
 if (Test-Path -LiteralPath $taskFile) {

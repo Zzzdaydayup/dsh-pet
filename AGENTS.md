@@ -135,6 +135,7 @@ dsh plugin --profile web remove dsh-pet-games
 | `assets/food/*.png` | 12 种食材插图（由宿主 `/pic/` 提供） |
 | `cordis.patch.yml` | bundle patch：把插件挂进配置树 |
 | `test/run.ps1` | 回归：前端真机 harness + 宿主 API + 构建自证 |
+| `test/load-plugin.mjs` | 模块加载自检：桩 ctx 真跑一次 `apply()`（`node --check` 验不出的引用错误） |
 | `test/guard-save.ps1` | 存档守卫：判定/修复被测试污染的存档 |
 | `test/harness/` | 无头 Chrome 跑的测试页（含 React UMD） |
 | `scripts/task.ps1` | 任务闸门：目标 + 允许改动的文件清单 |

@@ -6,15 +6,23 @@
 >
 > 增删都要写理由。修掉一条就删一条。
 
-## A. 死代码 / 无用符号（`lib/index.js`）
+## A. 死代码 / 无用符号（2026-11-27 已清理）
 
-| 项 | 证据 | 建议 |
-|---|---|---|
-| `moodWatchdog()` | 定义在文件里，**没有任何启动点**（无 `setTimeout(moodWatchdog)` 之外的自举） | 删；或如果还需要它，先补一个启动点与断言 |
-| `moodLog` / `logMood()` | 只写不读（`/state` 里读的是 `moodLogRing`，另一个数组） | 删其中一个，保留真正被读的那份 |
-| `moodAnim.waitIdle` / `exitPending` | 只在 `snapshot` 里被读取，**从未被赋值** | 删字段；否则 `/state` 永远给出 undefined |
-| `MOOD_HOLD_MS` / `MOOD_ENTER` / `MOOD_EXIT` / `MOOD_CODES` 的 import | `sanitizeFields` 搬去 `save.js` 后，index.js 里已不再使用 | 删 import（`node --check` 不报未使用 import，所以容易一直留着） |
-| `LEGACY_OWNERS` / `SLIDE_ANIM` / `NEW_ANIM_READY` / `ANIM_EAT` / `ANIM_DRINK` / `LOCK_ID` / `mmss` | 全文只出现 1 次（就是定义行） | 删 |
+以下全部删除，`lib/index.js` 从 2614 行降到 2304 行：
+
+| 项 | 处置 |
+|---|---|
+| `moodWatchdog()`（79 行，从未被启动） | 删 |
+| `moodLog` / `logMood()`（只写不读） | 删（`/state` 读的是另一份 `moodLogRing`） |
+| `moodAnim.waitIdle` / `exitPending`（从未被置真） | 删字段与复位 |
+| 未使用的 import：`MOOD_CODES` / `MOOD_HOLD_MS` / `MOOD_ENTER` / `MOOD_EXIT` / `MUTTER_QUIET_FROM` / `MUTTER_QUIET_TO` | 删 |
+| `LEGACY_OWNERS` / `SLIDE_ANIM` / `NEW_ANIM_READY` / `ANIM_EAT` / `ANIM_DRINK` / `LOCK_ID` / `mmss` | 删 |
+
+**过程中踩的坑（值得记）**：批量删 import 用的正则 `[\s\S]*?` 从第一个 `import {` 起匹配，
+跨块吞掉了 `node:fs` / `node:http` / `meal.js` / `save.js` / `pose.js` / `Lifecycle` 的导入。
+`node --check` 全绿、`deploy.ps1` 的语法门禁也全绿，但插件在 DSH 里激活失败（`/state` 404）。
+于是补了 `test/load-plugin.mjs`：桩 ctx 真跑一次 `apply()`，秒级暴露这类错误，已接进
+`precommit.ps1` 与 `run.ps1`。**教训：正则做批量改动必须锚定唯一边界，改完必须"真加载"一次。**
 
 ## B. 未覆盖的接口（有路由，无断言）
 

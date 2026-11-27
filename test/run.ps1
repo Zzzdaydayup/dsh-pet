@@ -70,6 +70,9 @@ foreach ($f in @("$root\lib\index.js", "$root\lib\client.js")) {
   node --check $f 2>$null
   if ($LASTEXITCODE -eq 0) { Ok ((Split-Path $f -Leaf) + " 语法") } else { Bad ((Split-Path $f -Leaf) + " 语法") }
 }
+# 模块加载自检：node --check 验不出"import 写错 / 引用了未定义标识符"，这里真跑一次 apply()
+node (Join-Path $root 'test\load-plugin.mjs') 2>$null
+if ($LASTEXITCODE -eq 0) { Ok "插件模块加载自检（apply 可执行）" } else { Bad "插件模块加载自检（apply 抛异常，见上方输出）" }
 
 # ---------------- 2. 前端真机 harness ----------------
 Section "前端面板（无头 Chrome + 真 React）"
@@ -721,6 +724,46 @@ if ($petNow -and $petNow.Locked -eq $false) {
     Bad ("碎碎念节流 → mood=" + $ms1.canteen.mood.code + " mutter=" + ($ms1.debug.mutter | ConvertTo-Json -Compress) + " lastMutterAt=" + $ms1.canteen.lastMutterAt)
   }
   PostJson 'reset' '{}' | Out-Null
+
+# ---------------- 3.5 存档备份往返（/backup/save → 改状态 → /backup/restore） ----------------
+# 这是数据安全路径：备份"看起来成功"但还原不回去，比没有备份更危险。
+# 判据：还原后关键字段必须回到快照时刻，且非关键字段（库存种类）不丢。
+Section "存档备份往返"
+try {
+  $null = PostJson 'grant' @{ key = 'snack.corn'; n = 2; satiety = 88; thirst = 77 }
+  Start-Sleep -Milliseconds 600
+  $snap = GetState
+  $bk = PostJson 'backup/save' @{ reason = 'selftest' }
+  if (-not $bk.ok -or -not $bk.name) {
+    Bad ("备份失败：/" + "backup/save 返回 " + ($bk | ConvertTo-Json -Compress))
+  } else {
+    Ok ("备份已生成：" + $bk.name)
+    # 故意把状态改到明显不同
+    $null = PostJson 'grant' @{ key = 'drink.water'; n = 1; satiety = 20; thirst = 20 }
+    Start-Sleep -Milliseconds 700
+    $mid = GetState
+    if ([int]$mid.canteen.satiety -eq [int]$snap.canteen.satiety) {
+      Bad ("前置失败：改状态没生效（satiety 仍是 " + [int]$snap.canteen.satiety + "）")
+    } else {
+      $rs = PostJson 'backup/restore' @{ name = $bk.name }
+      Start-Sleep -Milliseconds 900
+      $after = GetState
+      $satBack = ([math]::Abs([double]$after.canteen.satiety - [double]$snap.canteen.satiety) -lt 0.01)
+      $thrBack = ([math]::Abs([double]$after.canteen.thirst - [double]$snap.canteen.thirst) -lt 0.01)
+      $invSnap = @($snap.inventory.PSObject.Properties | Where-Object { $_.Value -gt 0 }).Count
+      $invAfter = @($after.inventory.PSObject.Properties | Where-Object { $_.Value -gt 0 }).Count
+      if (-not $rs.ok) {
+        Bad ("还原失败：/" + "backup/restore 返回 " + ($rs | ConvertTo-Json -Compress))
+      } elseif (-not $satBack -or -not $thrBack) {
+        Bad ("还原后数值没回到快照：satiety " + [double]$after.canteen.satiety + " vs " + [double]$snap.canteen.satiety + "；thirst " + [double]$after.canteen.thirst + " vs " + [double]$snap.canteen.thirst)
+      } elseif ($invAfter -ne $invSnap) {
+        Bad ("还原后库存种类不一致：" + $invAfter + " vs " + $invSnap)
+      } else {
+        Ok ("还原回到快照：satiety=" + [double]$after.canteen.satiety + " thirst=" + [double]$after.canteen.thirst + " 库存种类=" + $invAfter)
+      }
+    }
+  }
+} catch { Bad ("存档备份往返异常: " + $_.Exception.Message.Split("`n")[0]) }
 
 # ---------------- 4. SPEC 不变量断言（A1 / A3 / A6） ----------------
 # 三条都对应历史上被反复修坏、用户反复投诉的行为。放在最后，避免污染前面的用例。
