@@ -97,3 +97,31 @@ format=yuva420p
 **废弃**（保留作历史参考，不要再用来生成新素材）：
 `make-faint-clips.ps1`、`flatten-shadow.ps1`、`add-alpha.ps1`
 ![昏迷片段边缘：左=旧（重影+灰麻边） 右=新（一次成型）](faint-edge-before-after.png)
+
+## 状态片段必须从 11-22 原始母片重做（2026-11-27 补）
+
+排查「躺着状态轮廓发虚、外面一圈浅灰晕」时定位到：**问题不在抠像，在素材代次**。
+同一机位、同一帧、同一套 key 参数下：
+
+| 来源 | 边缘 |
+|---|---|
+| 11-22 原始母片（`D:\pet\dsh-pet-kit\video\状态-好饱-*.mp4`，1280x720 / 2.5~7.7 Mb/s） | 锐利、外圈干净 |
+| 线上成品（82 KB / 7.13s 的循环） | 描边发虚、外圈浅灰晕 |
+
+所以规矩是：**状态片段一律从 `dsh-pet-kit\video\` 的原始母片做，不要从 webm/tgz 等中间产物再编码。**
+
+```powershell
+powershell -File scripts/rekey-full-from-kit.ps1      # 好饱三段（保留循环段的 2 倍放慢）
+powershell -File scripts/rekey-faint-from-master.ps1  # 昏迷三段（母片是一次成型的长镜头）
+```
+
+两个必须保留的约束：
+
+1. **`好饱-循环` 是被刻意放慢 2 倍的**（原片 3.58s → 7.13s，呼吸更慢）。重做时脚本用 `setpts=2*PTS` 保留；
+   长度必须和 `MOOD_ANIM.full.loopMs = 7135` 对齐，否则播完会停在末帧。
+2. 换素材后把 `lib/pet.js` 的 `?v=` 加 1（当前 `v=11`）。
+
+![好饱-循环：左=旧（发虚+浅灰晕） 右=从原片重做（锐利）](full-edge-before-after.png)
+
+> 还有一点需要产品决策（未擅自改）：`full`（吃饱躺下）与 `faint`（饿晕躺下）是**两套不同的躺姿素材**，
+> 所以会看到"两种睡觉状态"。要统一成一套，改 `lib/mood.js` 里 `MOOD_ANIM` 的一行即可。
