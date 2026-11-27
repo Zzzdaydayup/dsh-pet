@@ -64,6 +64,24 @@ if ($badBom.Count) {
 }
 Write-Host "  ✓ BOM 检查通过" -ForegroundColor Green
 
+# ── 门禁 0.5：客户端产物必须由 parts 生成 ──
+# lib/client.js 是产物（lib/client/parts/*.js 按文件名序拼接），不是手写文件。
+# 部署前重生成一遍：保证"线上跑的这份"永远等于 parts 里的源码，而不是某次手改后忘了重生成的旧产物。
+# 生成脚本自己会用 vm.Script 把产物当脚本编译一遍，语法错在这里就停，线上不动。
+$builder = Join-Path $root 'scripts\build-client.mjs'
+Write-Host "生成客户端产物（lib/client/parts → lib/client.js）…" -ForegroundColor Cyan
+if (-not (Test-Path -LiteralPath $builder)) {
+  Write-Host "  ✗ 找不到 scripts\build-client.mjs，无法确认 lib/client.js 与 parts 一致" -ForegroundColor Red
+  Remove-Item $pauseFile -Force -ErrorAction SilentlyContinue
+  exit 1
+}
+& node $builder
+if ($LASTEXITCODE -ne 0) {
+  Write-Host "  ✗ parts → lib/client.js 生成失败，已中止部署（线上版本未改动）" -ForegroundColor Red
+  Remove-Item $pauseFile -Force -ErrorAction SilentlyContinue
+  exit 1
+}
+
 # ── 门禁 1：新代码必须能被 ESM 解析 ──
 Write-Host "语法门禁（ESM 解析）… $($names -join ', ')" -ForegroundColor Cyan
 foreach ($f in $files) {

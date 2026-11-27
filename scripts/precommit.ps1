@@ -71,6 +71,16 @@ if ($badSyntax.Count -gt 0) {
   Write-Host ('✓ node --check：{0} 个 lib/*.js 通过' -f $jsFiles.Count) -ForegroundColor Green
 }
 
+# ── ③a 客户端产物一致性（lib/client.js 是产物，源码在 lib/client/parts/）──
+# 只检查不生成：产物与 parts 不一致就判红，逼你跑 node scripts/build-client.mjs。
+$builder = Join-Path $root 'scripts\build-client.mjs'
+if (Test-Path -LiteralPath $builder) {
+  & node $builder --check
+  if ($LASTEXITCODE -ne 0) { $failed += '客户端产物' }
+} else {
+  Write-Host '· 没有 scripts/build-client.mjs，跳过产物一致性检查（建议补上）' -ForegroundColor DarkGray
+}
+
 # ── ③b 模块加载自检（node --check 验不出的引用错误在这里暴露）─────────
 # 2026-11-27 事故：一次批量改 import 的正则跨块吞掉了 node:fs / fileURLToPath / Lifecycle，
 # 语法全绿但插件激活不了（/state 404）。load-plugin.mjs 用桩 ctx 真跑一次 apply()。
