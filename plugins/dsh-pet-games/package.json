@@ -21,11 +21,11 @@
   "license": "MIT",
   "repository": {
     "type": "git",
-    "url": "git+https://github.com/OWNER/dsh-pet-games.git"
+    "url": "git+https://github.com/Zzzdaydayup/dsh-pet.git"
   },
-  "homepage": "https://github.com/OWNER/dsh-pet-games#readme",
+  "homepage": "https://github.com/Zzzdaydayup/dsh-pet/tree/main/plugins/dsh-pet-games#readme",
   "bugs": {
-    "url": "https://github.com/OWNER/dsh-pet-games/issues"
+    "url": "https://github.com/Zzzdaydayup/dsh-pet/issues"
   },
   "engines": {
     "node": ">=22"

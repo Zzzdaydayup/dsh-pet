@@ -105,32 +105,43 @@ node D:\pet\dsh-pet-games\scripts\measure-cadence.cjs full 18
 | 插件整个没反应 | `watchdog.log` 最后几行；`Get-NetTCPConnection -LocalPort 3080` |
 | 怀疑代码坏了 | `plugin-good\<最新>` 里是上一版可用代码，可直接拷回 profile |
 
-## 6. 发布（push 到 GitHub）
+## 6. 发布（已上线）
 
-仓库**已有 7 个提交、历史完整**，并且已经在本地做了两份可移植副本：
+插件当前**已发布**在桌宠框架仓库里，作为子目录：
+
+> https://github.com/Zzzdaydayup/dsh-pet/tree/main/plugins/dsh-pet-games
+
+### 为什么是子目录、而不是独立仓库
+
+目标仓库 `Zzzdaydayup/dsh-pet` 的 `main` 是**框架本体**（`dsh-pet/`、`assets/`、CI 打包脚本等，1333 个文件）。
+本仓库是**独立历史**（192+ 提交）。直接 `git push origin main` 会被拒（非快进）；
+`--force` 会把框架代码抹掉。正确做法是 **subtree 合并**：合并提交只新增
+`plugins/dsh-pet-games/`（84 个文件），**原有 1333 个文件一个不丢**（合并前后逐路径比对已验证）。
+
+### 以后怎么更新（一条命令）
+
+```powershell
+# 本仓库先提交干净，然后：
+powershell -File scripts/publish.ps1            # 真发布
+powershell -File scripts/publish.ps1 -DryRun    # 只合并不推送，先看 diff
+```
+
+脚本做的事：维护一个目标仓库的缓存克隆（默认 `D:\pet\.publish\dsh-pet`，可用 `-CloneDir` 改）
+→ 复位到 `origin/main` → `git subtree pull --prefix=plugins/dsh-pet-games <本仓库> main`
+→ 有变化就 push、没变化就说"无变化"。**本仓库有未提交改动时直接拒绝**（避免把半成品发上去）。
+
+### 环境前提（这台机器已经配好）
+
+- `~/.ssh/config` 里 `github.com` 指定了 `IdentityFile ~/.ssh/id_ed25519_dshpet` 与
+  `ProxyCommand "C:/Program Files/Git/mingw64/bin/connect.exe" -H 127.0.0.1:11888 %h %p`。
+  原来只写 `connect`（不在 PATH 里）会让所有 `git fetch/push` 直接失败；已改成绝对路径。
+- 验证：`ssh -T git@github.com` 应回 `Hi Zzzdaydayup! You've successfully authenticated`。
+
+### 副本（离线可用）
 
 | 位置 | 是什么 |
 |---|---|
-| `D:\pet\repos\dsh-pet-games.git` | 本地裸镜像（`git remote add mirror <path>` 后 `git push mirror main` 可更新） |
-| `D:\pet\dsh-pet-games.bundle` | `git bundle`（单文件、含全部历史；`git bundle verify` 通过） |
+| `D:\pet\repos\dsh-pet-games.git` | 本地裸镜像；`git push mirror main` 可更新 |
+| `D:\pet\dsh-pet-games.bundle` | 单文件 bundle，含完整历史；`git bundle verify` 通过 |
 
-`.git/config` 里 `origin` 已指向 `git@github.com:Zzzdaydayup/dsh-pet-games.git`，但**该仓库尚不存在**，
-所以 `git push` 目前返回 `ERROR: Repository not found.`。发布只需要三步：
-
-```powershell
-# 1. 在 GitHub 建一个空仓库（不要勾 README/.gitignore，避免非快进）
-#    https://github.com/new  →  Repository name: dsh-pet-games  →  Public/Private 自选
-
-# 2. 直接用现成的 origin 推送（SSH 已配好：~/.ssh/config 指定 id_ed25519_dshpet + connect.exe 绝对路径）
-cd D:\pet\dsh-pet-games
-git push -u origin main
-
-# 3. 验证
-git ls-remote --heads origin
-```
-
-> 注：这台机器的 `~/.ssh/config` 原本把 `github.com` 指向 `connect -H 127.0.0.1:11888`，
-> 但 `connect` 不在 PATH 里（实际在 `C:\Program Files\Git\mingw64\bin\connect.exe`），
-> 会让所有 `git fetch/push` 直接失败。已修成绝对路径 + 显式 `IdentityFile`。
->
-> 若只想从 bundle 恢复一份：`git clone D:\pet\dsh-pet-games.bundle dsh-pet-games`
+`git clone D:\pet\dsh-pet-games.bundle dsh-pet-games` 可在任意机器上恢复一份。
