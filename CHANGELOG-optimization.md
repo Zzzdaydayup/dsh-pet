@@ -986,3 +986,20 @@ petSettings = () => state.pomodoro;                      // mount 里注入
 
 1. `disposed` 原先是**模块作用域**，热重载后新旧实例共享同一变量——旧实例 dispose 会把新实例一起判死。
 2. `scripts/install.ps1` 有中文却没有 UTF-8 BOM，PowerShell 5.1 下必然解析失败（新加的门禁 0 当场抓到）。
+---
+
+## 附录 B · 2026-11-27 结构抽取（pet / pose）与死代码清理
+
+| 项 | 之前 | 之后 |
+|---|---|---|
+| `lib/index.js` | 2517 行 | **1990 行** |
+| `lib/pet.js` | — | 241 行（宠物 HTTP 桥接 + 桥接层独占状态） |
+| `lib/pose.js` | 63 行（纯判定） | 485 行（+ 姿态状态机与 moodAnim 仲裁） |
+| 回归 | 前端 106 / 宿主 110 | **前端 111 / 宿主 112**（+4：加载自检、备份往返×2、SPEC-A3 相关） |
+
+死代码清理共 310 行：`moodWatchdog`（79 行且从未被启动）、`moodLog/logMood`、`waitIdle/exitPending`、
+6 个未使用 import、7 个只定义未使用的常量。
+
+新增 `test/load-plugin.mjs`（桩 ctx 真跑 `apply()`）。起因是一次批量删 import 的正则跨块吞掉了
+`node:fs`/`node:http`/`meal.js`/`save.js`/`pose.js`/`Lifecycle` —— `node --check` 与 deploy 的语法门禁
+全绿，但插件在 DSH 里激活失败（`/state` 404）。这个脚本 1 秒就能抓到。

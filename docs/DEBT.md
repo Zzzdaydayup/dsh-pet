@@ -39,8 +39,9 @@
 
 | 项 | 说明 |
 |---|---|
-| 姿态状态机仍在 `lib/index.js` | 约 294 行，依赖 apply 作用域 11 份可变状态（`port`/`moodAnim`/`lockHandle`/`moodHoldLocked`/`lastPoseFail`/`moodLogRing`/`P()`/`nowMs`/`lastLockRenew`/`actionBusy`/`moodWakeTimer`），且宠物桥接层反过来读锁状态 → 直接抽 `pose.js` 会循环依赖。**正确顺序**：先抽宠物桥接模块（计划名 `pet.js`，与现在同目录），再 `createPoseEngine({ pet, life, now, log })`。每步单独 deploy+run |
-| `lib/client.js` 3095 行单文件 | 与 index.js 同样的病。拆分顺序建议：`client/api.js`（fetch 与 setState）→ `client/panels.js`（食堂/番茄钟/图鉴 UI）→ `client/index.js`（装配）。注意 harness 断言直接吃 `client.js`，拆之前先给 harness 加"模块装配"入口 |
+| ~~姿态状态机在 `lib/index.js`~~ | **2026-11-27 已完成**：先抽 `lib/pet.js`（241 行，宠物 HTTP 桥接 + `petId/lockHandle/lastLockRenew/moodHoldLocked/petSettings/lastPetError`），再抽 `lib/pose.js`（485 行，`pose*` 全家 + `moodAnim` 仲裁 + `moodCfg/moodLogRing/lastPoseFail/moodWakeTimer`）。`lib/index.js` 2517 → 1990 行。`moodHoldLocked` 的双向读写改成 `pet.setHoldLocked()/isHoldLocked()`（ESM 的 live binding 只读，直接赋值会抛 TypeError）。剩下的编排层（`persist/P/moodView/syncMenu/reapMenuWaiters/menuTimer/pollClicks` + `/state` 快照装配）留在 index：它们是 pet/pose 的调用方，反向 import 会成循环依赖或第二份可变状态 |
+| `lib/client.js` 3214 行单文件 | 与 index.js 同样的病。拆分顺序：`client/api.js`（fetch + setState）→ `client/panels.js`（食堂/番茄钟/图鉴 UI）→ `client/index.js`（装配）。注意 harness 直接吃 `client.js`，拆之前先给 harness 加装配入口 |
+| 函数体内"引用未定义标识符"只有跑到才暴露 | `node --check` 与 `load-plugin.mjs` 都抓不到（前者只验语法，后者只跑 `apply()` 的模块级与注册路径）。已实测两次：`port` 被当成闭包变量搬进模块 → 长轮询每轮抛 `ReferenceError` 被 catch 吞掉，只有 `SPEC-A3` 抓到；`playMoodClip` 在 `/mood/resync` 里未定义。**建议**：给 `/mood/resync`、`/mood/say` 各补一条断言（见 B 节） |
 | `lib/index.js.mybroken.bak` | 2026-11-19 留下的坏版本副本（70 KB），已被 `.gitignore` 忽略、不在版本库、也没有任何代码引用 → **已删除**（2026-11-27） |
 
 ## D. 环境/运行时事实（写下来省得下次再踩）
