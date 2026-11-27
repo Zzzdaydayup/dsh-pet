@@ -1,0 +1,51 @@
+{
+  "name": "dsh-pet-games",
+  "version": "0.2.0",
+  "description": "鲨猪桌宠的番茄钟 + 猪猪食堂：专注赚食材、饭点转盘、图鉴收集、合成与保底",
+  "type": "module",
+  "main": "lib/index.js",
+  "exports": {
+    ".": "./lib/index.js",
+    "./client": "./lib/client.js",
+    "./package.json": "./package.json"
+  },
+  "files": [
+    "lib",
+    "assets",
+    "cordis.patch.yml",
+    "README.md",
+    "AGENTS.md",
+    "LICENSE",
+    "CHANGELOG-optimization.md"
+  ],
+  "license": "MIT",
+  "repository": {
+    "type": "git",
+    "url": "git+https://github.com/OWNER/dsh-pet-games.git"
+  },
+  "homepage": "https://github.com/OWNER/dsh-pet-games#readme",
+  "bugs": {
+    "url": "https://github.com/OWNER/dsh-pet-games/issues"
+  },
+  "engines": {
+    "node": ">=22"
+  },
+  "dsh": {
+    "bundle": {
+      "patch": "./cordis.patch.yml"
+    },
+    "client": {
+      "platform": "web"
+    }
+  },
+  "keywords": [
+    "dsh",
+    "dsh-pet",
+    "pomodoro",
+    "desktop-pet",
+    "game"
+  ],
+  "peerDependencies": {
+    "react": ">=18"
+  }
+}

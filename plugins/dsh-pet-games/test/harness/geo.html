@@ -1,0 +1,342 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+<script>window.__errHook=1;window.onerror=function(m,src,l,c,e){document.title='ERR: '+m+' @'+l;};</script>
+<meta charset="utf-8">
+<style id="__noanim">*,*::before,*::after{animation:none!important;transition:none!important}</style>
+<base href="http://127.0.0.1:3080/">
+<title>harness</title>
+<style>
+  html, body { margin: 0; height: 100%; background: linear-gradient(160deg,#3a2f26,#241c15); font-family: "Microsoft YaHei UI", sans-serif; }
+  /* 假的宠物根节点：客户端会读它的 getBoundingClientRect */
+  .dsh-pet-root { position: fixed; left: 620px; top: 420px; width: 120px; height: 120px; background: #4a3a2c; }
+  .dsh-pet-video { width: 120px; height: 120px; }
+  .dsh-pet-hit { position: absolute; inset: 0; }
+  #results { display: none; }
+</style>
+</head>
+<body>
+<div class="dsh-pet-root"><video class="dsh-pet-video"></video><div class="dsh-pet-hit"></div></div>
+<div id="mount"></div>
+<pre id="results">running…</pre>
+
+<script src="file:///D:/pet/dsh-pet-games/test/harness/react.js"></script>
+<script src="file:///D:/pet/dsh-pet-games/test/harness/react-dom.js"></script>
+<script>const CATALOG = {
+    'snack.corn':        { kind: 'snack', name: '水果玉米', rarity: 'rare',      emoji: '🌽', rarityLabel: '稀有', value: 30 },
+    'snack.jianbing':    { kind: 'snack', name: '酱香饼',   rarity: 'epic',      emoji: '🥞', rarityLabel: '史诗', value: 38 },
+    'snack.noodle':      { kind: 'snack', name: '方便面',   rarity: 'common',    emoji: '🍜', rarityLabel: '普通', value: 22 },
+    'snack.chips':       { kind: 'snack', name: '薯片',     rarity: 'rare',      emoji: '🍟', rarityLabel: '稀有', value: 30 },
+    'snack.rice':        { kind: 'snack', name: '油饭',     rarity: 'legendary', emoji: '🍚', rarityLabel: '传说', value: 48 },
+    'snack.chicken':     { kind: 'snack', name: '椒麻鸡',   rarity: 'legendary', emoji: '🍗', rarityLabel: '传说', value: 48 },
+    'snack.hotpot':      { kind: 'snack', name: '火锅',     rarity: 'legendary', emoji: '🍲', rarityLabel: '传说', value: 48 },
+    'drink.water':       { kind: 'drink', name: '矿泉水',   rarity: 'common',    emoji: '💧', rarityLabel: '普通', value: 22 },
+    'drink.tea':         { kind: 'drink', name: '东方树叶', rarity: 'epic',      emoji: '🍵', rarityLabel: '史诗', value: 38 },
+    'drink.mangopomelo': { kind: 'drink', name: '杨枝甘露', rarity: 'rare',      emoji: '🥭', rarityLabel: '稀有', value: 30 },
+    'drink.chagee':      { kind: 'drink', name: '霸王茶姬', rarity: 'epic',      emoji: '🧋', rarityLabel: '史诗', value: 38 },
+    'drink.luckin':      { kind: 'drink', name: '瑞幸',     rarity: 'common',    emoji: '☕', rarityLabel: '普通', value: 22 },
+  };
+  const WHEEL = ['snack.corn','snack.jianbing','snack.noodle','snack.chips','snack.rice','snack.chicken','snack.hotpot','drink.water','drink.tea','drink.mangopomelo','drink.chagee','drink.luckin'];
+
+  function __nextNoon() {
+    var d = new Date();
+    d.setHours(12, 0, 0, 0);
+    if (d.getTime() <= Date.now()) d.setDate(d.getDate() + 1);
+    return d.getTime();
+  }
+  window.__mkState = (over) => Object.assign({
+    ok: true, phase: 'idle', endsAt: 0, remainMs: 0, totalMs: 1500000,
+    roundsToday: 2, focusTotalSec: 3000, focusSec: 1500,
+    settings: { focusSec: 1500, shortBreakSec: 300, longBreakSec: 900, longEvery: 4, lockPet: true, mealIssueAt: ['12:00', '17:30'] },
+    inventory: Object.fromEntries(Object.keys(CATALOG).map((k, i) => [k, (i % 3) + 1])),
+    openAt: 0, openPanel: 'pomodoro',
+    canteen: {
+      satiety: 72, thirst: 48, lastDecayAt: Date.now(),
+      decayMin: { satiety: 15, thirst: 15 }, begBelow: 35, fullGuard: 95, hungerShift: 0,
+      meal: { tokens: 0, max: 2, nextAt: __nextNoon(), issueAt: ['12:00', '17:30'], wheel: WHEEL },
+    },
+    selftestAt: 0, lastPos: { x: 0.6, y: 0.5, at: Date.now() },
+    selftest: null, debug: { lock: null, lastPostAt: 0, lastAnim: null },
+    petId: 'p1', lastClick: null, catalog: CATALOG,
+  }, over || {});
+
+  window.__state = window.__mkState();
+  const resp = (obj) => Promise.resolve({ ok: true, json: () => Promise.resolve(obj) });
+
+  window.__state = window.__mkState();
+  const q = new URLSearchParams(location.search);
+  const which = q.get('panel') || 'canteen';
+  const theme = q.get('theme') || 'rich';
+
+  if (theme === 'rich') {
+    window.__state.inventory = Object.fromEntries(Object.keys(CATALOG).map((k, i) => [k, (i % 3) + 1]));
+    window.__state.unlocked = Object.fromEntries(Object.keys(CATALOG).slice(0, 10).map((k, i) => [k, Date.now() - (10 - i) * 60000]));
+    window.__state.canteen.satiety = 72;
+    window.__state.canteen.thirst = 44;
+    window.__state.rewardHistory = [{ key: 'snack.corn', at: Date.now() - 120000 }, { key: 'drink.luckin', at: Date.now() - 60000 }];
+    window.__state.dayStats7 = [{d:'2026-11-14',n:3},{d:'2026-11-15',n:0},{d:'2026-11-16',n:5},{d:'2026-11-17',n:2},{d:'2026-11-18',n:4},{d:'2026-11-19',n:6},{d:'2026-11-20',n:2}];
+    window.__state.streakDays = 4;
+    window.__state.roundsToday = 3; window.__state.roundsTotal = 11; window.__state.focusTotalSec = 9900;
+    window.__state.pity = 4; window.__state.breakLong = false;
+    window.__state.lastSupervise = { text: '还剩 12 分钟', m: 12, at: Date.now() - 60000 };
+  } else if (theme === 'empty') {
+    window.__state.inventory = {};
+    window.__state.unlocked = {};
+    window.__state.canteen.satiety = 12;
+    window.__state.canteen.thirst = 8;
+  } else if (theme === 'focus') {
+    window.__state.phase = 'focus';
+    window.__state.endsAt = Date.now() + 12 * 60000 + 34000;
+    window.__state.totalMs = 25 * 60000;
+    window.__state.roundsToday = 2;
+  } else if (theme === 'break') {
+    window.__state.phase = 'break';
+    window.__state.endsAt = Date.now() + 4 * 60000;
+    window.__state.breakLong = true;
+    window.__state.lastReward = { type: 'item', key: 'snack.jianbing', item: CATALOG['snack.jianbing'], at: Date.now() - 20000 };
+  }
+  // 无条件注入趋势数据（任何 theme 都要能看到柱状图）
+  window.__state.dayStats7 = [{d:'2026-11-14',n:3},{d:'2026-11-15',n:0},{d:'2026-11-16',n:5},{d:'2026-11-17',n:2},{d:'2026-11-18',n:4},{d:'2026-11-19',n:6},{d:'2026-11-20',n:2}];
+  window.__state.streakDays = 4;
+  window.__state.openPanel = which;
+  // 支持 ?sel=snack.corn：截图时模拟"选中某个食材"（详情卡会替换网格）
+  var wantSel = /[?&]sel=([^&]+)/.exec(location.search);
+  if (wantSel) { window.__wantSel = decodeURIComponent(wantSel[1]); }
+  if (/[?&]wheel=1/.test(location.search)) { window.__wantWheel = true; }
+  var pm = location.search.match(/[?&]prize=([^&]+)/);
+  if (pm) { window.__forcePrize = decodeURIComponent(pm[1]); }
+  window.__state.canteen.meal.tokens = q.get('meal') === '1' ? 1 : 0;
+  var tokensQ = q.get('tokens');
+  if (tokensQ !== null && Number(tokensQ) >= 0) window.__state.canteen.meal.tokens = Math.min(2, Math.round(Number(tokensQ) || 0));
+
+  window.fetch = (url, opts) => {
+    const method = (opts && opts.method) || 'GET';
+    let body = null;
+    try { body = opts && opts.body ? JSON.parse(opts.body) : null; } catch { body = null; }
+    if (String(url).endsWith('/state')) return resp(window.__state);
+    return resp(window.__state);
+  };
+  try { localStorage.setItem('sharkpig-games:seen-guide', '1'); } catch (e) {}
+  setTimeout(() => { window.__state.openAt = Date.now(); }, 300);
+</script>
+<script>
+  window.__ModuleLoader__ = { load: ({ id, factory }) => { window.__factory = factory; } };
+</script>
+<script src="file:///D:/pet/dsh-pet-games/test/harness/client.js"></script>
+<script>
+  (function () {
+    var mod = window.__factory(function (n) { return n === 'react' ? window.React : undefined; });
+    var Comp = null;
+    var ctx = {
+      slots: {
+        inject: function (name, gen) { var it = gen(); it.next(); },
+        register: function (opts, comp) { Comp = comp; return function () {}; },
+      },
+    };
+    mod.apply(ctx);
+    if (Comp) {
+      window.ReactDOM.createRoot(document.getElementById('mount')).render(window.React.createElement(Comp));
+    } else {
+      document.title = 'NO-COMP';
+    }
+  })();
+</script>
+<script>
+  // 允许用 ?pet=top 或 ?pet=bottom 调整宠物纵向位置，复现"面板贴屏幕底部"的情况
+  (function () {
+    var q = new URLSearchParams(location.search);
+    var mode = q.get('pet');
+    var root = document.querySelector('.dsh-pet-root');
+    if (!root) return;
+    if (mode === 'bottom') { root.style.top = (window.innerHeight - 150) + 'px'; }
+    else if (mode === 'low') { root.style.top = (window.innerHeight - 260) + 'px'; }
+    else if (mode === 'top') { root.style.top = '60px'; }
+  })();
+</script>
+
+<script>
+  (function () {
+    function norm(d) { return +((((d % 360) + 540) % 360) - 180).toFixed(2); }
+    function matInfo(t) {
+      var m = /matrix\(([^)]+)\)/.exec(t || '');
+      if (!m) return { t: t || 'none', rot: 0, scale: 1 };
+      var v = m[1].split(',').map(Number);
+      return {
+        t: t, a: +v[0].toFixed(4), b: +v[1].toFixed(4), c: +v[2].toFixed(4), d: +v[3].toFixed(4),
+        e: +v[4].toFixed(2), f: +v[5].toFixed(2),
+        rot: +(Math.atan2(v[1], v[0]) * 180 / Math.PI).toFixed(2),
+        scale: +Math.sqrt(v[0] * v[0] + v[1] * v[1]).toFixed(4)
+      };
+    }
+    function rc(el) {
+      if (!el) return null;
+      var r = el.getBoundingClientRect();
+      return { x: +r.x.toFixed(2), y: +r.y.toFixed(2), w: +r.width.toFixed(2), h: +r.height.toFixed(2), cx: +(r.x + r.width / 2).toFixed(2), cy: +(r.y + r.height / 2).toFixed(2) };
+    }
+    function angFromUp(dx, dy) { return +(((Math.atan2(dx, -dy) * 180 / Math.PI) + 360) % 360).toFixed(2); }
+    function angDiff(a, b) { return +((((a - b) % 360) + 540) % 360 - 180).toFixed(2); }
+
+    window.__geoMeasure = function () {
+      var ring = document.querySelector('.spg-wheelring');
+      var disc = document.querySelector('.spg-wheeldisc');
+      var svg = ring ? ring.querySelector('svg') : null;
+      var ptr = document.querySelector('.spg-pointer');
+      var hub = document.querySelector('.spg-hub');
+      var board = document.querySelector('.spg-wheelboard');
+      if (!ring || !disc || !svg) return { error: 'wheel not found', ring: !!ring, disc: !!disc, svg: !!svg };
+      var R = rc(ring), S = rc(svg), D = rc(disc), P = rc(ptr), H = rc(hub), B = rc(board);
+      var cx = R.cx, cy = R.cy;
+      // getBoundingClientRect 会带上 rotate，取布局尺寸必须用 clientWidth/clientHeight
+      var SW = svg.clientWidth || 200, SH = svg.clientHeight || 200;
+      var discTf = matInfo(getComputedStyle(disc).transform);
+      var wheelRot = ((discTf.rot % 360) + 360) % 360;
+      var outerC = svg.querySelector('circle[r="99"]');
+      var brassC = svg.querySelector('circle[stroke="url(#wfBrass)"]');
+      function svgPoint(el, x, y) {
+        var m = el.getScreenCTM();
+        var p = new DOMPoint(x, y).matrixTransform(m);
+        return { x: p.x, y: p.y };
+      }
+      var outerCenter = outerC ? svgPoint(outerC, 100, 100) : null;
+      var outerEdge = outerC ? svgPoint(outerC, 199, 100) : null;
+      var brassCenter = brassC ? svgPoint(brassC, 100, 100) : null;
+      var brassEdge = brassC ? svgPoint(brassC, 186, 100) : null;
+
+      var wraps = [].slice.call(document.querySelectorAll('.spg-segwrap'));
+      var items = wraps.map(function (w, i) {
+        var el = w.querySelector('.spg-segpos');
+        var img = el ? el.querySelector('img') : null;
+        var b = rc(el), ib = rc(img);
+        var dx = b.cx - cx, dy = b.cy - cy;
+        var sx = b.cx - S.cx, sy = b.cy - S.cy;
+        var wtf = matInfo(getComputedStyle(w).transform);
+        var tf = matInfo(getComputedStyle(el).transform);
+        return {
+          i: i,
+          angRing: angFromUp(dx, dy),
+          angSvg: angFromUp(sx, sy),
+          rRing: +Math.sqrt(dx * dx + dy * dy).toFixed(2),
+          rSvg: +Math.sqrt(sx * sx + sy * sy).toFixed(2),
+          boxW: b.w, boxH: b.h,
+          offW: el ? el.offsetWidth : null, offH: el ? el.offsetHeight : null,
+          imgW: ib ? ib.w : null, imgH: ib ? ib.h : null,
+          imgCssW: img ? parseFloat(getComputedStyle(img).width) : null,
+          imgCssH: img ? parseFloat(getComputedStyle(img).height) : null,
+          tfRot: tf.rot,
+          wrapRot: wtf.rot,
+          netRot: norm(discTf.rot + wtf.rot + tf.rot),
+          tf: tf.t
+        };
+      });
+      var seg = 360 / Math.max(1, items.length);
+      items.forEach(function (t) {
+        // 盘面已经转了 wheelRot，所以图标相对圆心的理论角 = 扇区中线 + wheelRot
+        t.expAng = +((((t.i * seg + seg / 2 + wheelRot) % 360) + 360) % 360).toFixed(2);
+        t.angErr = angDiff(t.angSvg, t.expAng);
+      });
+
+      var ctm = svg.getScreenCTM();
+      var lines = [];
+      if (ctm) {
+        [].slice.call(svg.querySelectorAll('line[stroke="#3d230d"]')).forEach(function (l, i) {
+          var p1 = new DOMPoint(+l.getAttribute('x1'), +l.getAttribute('y1')).matrixTransform(ctm);
+          var p2 = new DOMPoint(+l.getAttribute('x2'), +l.getAttribute('y2')).matrixTransform(ctm);
+          lines.push({
+            i: i,
+            x1: +p1.x.toFixed(2), y1: +p1.y.toFixed(2), x2: +p2.x.toFixed(2), y2: +p2.y.toFixed(2),
+            r1: +Math.sqrt(Math.pow(p1.x - cx, 2) + Math.pow(p1.y - cy, 2)).toFixed(2),
+            r2: +Math.sqrt(Math.pow(p2.x - cx, 2) + Math.pow(p2.y - cy, 2)).toFixed(2),
+            ang: angFromUp(p2.x - cx, p2.y - cy),
+            expAng: +((((i * seg + wheelRot) % 360) + 360) % 360).toFixed(2)
+          });
+        });
+        lines.forEach(function (l) { l.angErr = angDiff(l.ang, l.expAng); });
+        // 图标必须落在两条相邻分隔线正中间
+        items.forEach(function (t) {
+          var la = lines[t.i] ? lines[t.i].ang : null;
+          var lb = lines[(t.i + 1) % lines.length] ? lines[(t.i + 1) % lines.length].ang : null;
+          t.lineA = la; t.lineB = lb;
+          t.midAng = la === null ? null : +((((la + seg / 2) % 360) + 360) % 360).toFixed(2);
+          t.midErr = la === null ? null : angDiff(t.angRing, t.midAng);
+        });
+      }
+
+      var uniqueR = {}, uniqueAngErr = {}, uniqueNet = {}, uniqueSize = {}, uniqueMidErr = {};
+      items.forEach(function (t) {
+        uniqueR[t.rSvg] = (uniqueR[t.rSvg] || 0) + 1;
+        uniqueAngErr[t.angErr] = (uniqueAngErr[t.angErr] || 0) + 1;
+        uniqueNet[t.netRot] = (uniqueNet[t.netRot] || 0) + 1;
+        uniqueMidErr[t.midErr] = (uniqueMidErr[t.midErr] || 0) + 1;
+        var sk = t.offW + 'x' + t.offH + '/' + t.imgCssW + 'x' + t.imgCssH;
+        uniqueSize[sk] = (uniqueSize[sk] || 0) + 1;
+      });
+
+      return {
+        seg: +seg.toFixed(4), n: items.length,
+        ring: R, disc: D, svg: S, pointer: P, hub: H, board: B,
+        svgLayout: { w: SW, h: SH },
+        svgScale: +(SW / 200).toFixed(4),
+        svgCenterOffset: [+(S.cx - cx).toFixed(2), +(S.cy - cy).toFixed(2)],
+        outerCircle: outerCenter ? {
+          dx: +(outerCenter.x - cx).toFixed(2), dy: +(outerCenter.y - cy).toFixed(2),
+          r: +Math.hypot(outerEdge.x - outerCenter.x, outerEdge.y - outerCenter.y).toFixed(2)
+        } : null,
+        brassRing: brassCenter ? {
+          dx: +(brassCenter.x - cx).toFixed(2), dy: +(brassCenter.y - cy).toFixed(2),
+          r: +Math.hypot(brassEdge.x - brassCenter.x, brassEdge.y - brassCenter.y).toFixed(2)
+        } : null,
+        discRot: discTf.rot,
+        wheelRotMod: +wheelRot.toFixed(2),
+        discTf: discTf.t,
+        pointerTip: P ? { x: P.cx, y: +(P.y + P.h).toFixed(2), dx: +(P.cx - cx).toFixed(2), dy: +(P.y + P.h - cy).toFixed(2), r: +Math.sqrt(Math.pow(P.cx - cx, 2) + Math.pow(P.y + P.h - cy, 2)).toFixed(2) } : null,
+        hubCenterOffset: H ? [+(H.cx - cx).toFixed(2), +(H.cy - cy).toFixed(2)] : null,
+        faceEdgePx: +(SW * 86 / 200).toFixed(2),
+        lineEndPx: +(SW * 85.4 / 200).toFixed(2),
+        items: items,
+        lines: lines,
+        uniqueR: uniqueR, uniqueAngErr: uniqueAngErr, uniqueNet: uniqueNet,
+        uniqueMidErr: uniqueMidErr, uniqueSize: uniqueSize
+      };
+    };
+
+    window.__geoReport = function (tag, obj) {
+      document.title = tag + ':' + JSON.stringify(obj);
+    };
+
+    setTimeout(function () {
+      try {
+        var o = window.__geoMeasure();
+        window.__geoStatic = o;
+        window.__geoReport('GEO', o);
+        if (/[?&]spin=1/.test(location.search) && !window.__geoSpinStarted) {
+          window.__geoSpinStarted = true;
+          // 让 /meal 返回 index=7，但 got.key 置空，使中奖后转盘仍留在 DOM 里可测
+          var oldFetch = window.fetch;
+          var fake = JSON.parse(JSON.stringify(window.__state));
+          fake.ok = true; fake.index = 7; fake.ate = false;
+          fake.got = { key: '', item: { name: '测试', emoji: '🍵' } };
+          window.fetch = function (url, opts) {
+            if (String(url).endsWith('/meal')) {
+              return Promise.resolve({ ok: true, json: function () { return Promise.resolve(fake); } });
+            }
+            return oldFetch.apply(window, arguments);
+          };
+          var hub = document.querySelector('.spg-hub');
+          if (hub) hub.click();
+          window.setTimeout(function () {
+            try {
+              var o2 = window.__geoMeasure();
+              o2.spinIndex = 7;
+              o2.expectedWheelRotMod = (360 - (7 * (360 / o2.n) + (360 / o2.n) / 2)) % 360;
+              o2.wheelRotMod = ((o2.discRot % 360) + 360) % 360;
+              window.__geoReport('SPINGEO', o2);
+            } catch (e) { document.title = 'SPIN-ERR ' + e.message; }
+          }, 1200);
+        }
+      } catch (e) { document.title = 'GEO-ERR ' + e.message + ' | ' + (e.stack || '').split('\n').slice(0, 3).join(' ~ '); }
+    }, 2000);
+  })();
+</script>
+
+</body>
+</html>

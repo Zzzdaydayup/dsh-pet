@@ -1,0 +1,1990 @@
+import { readFile } from 'node:fs/promises';
+/**
+ * dsh-pet-games · 宿主侧（P1：番茄钟，做进宠物里）
+ *
+ * 原则：
+ *   · 不碰 dsh-pet 的代码，只用它的公开 HTTP 接口驱动宠物
+ *   · 控制入口是宠物自己的右键菜单（/menu/item + /menu/events）
+ *   · 专注时用 /lock 占住宠物（随机动作停摆），循环播「番茄钟-站岗」
+ *   · 倒计时由前端小挂件渲染，宿主只给 endsAt（绝对时间戳），前端本地每秒算
+ *
+ * 对外路由 /sharkpig-games/*：
+ *   GET  /state    → phase / endsAt / 库存
+ *   POST /start {focusSec?} | /pause | /resume | /abandon | /skip
+ *   POST /settings {focusSec, shortBreakSec, longBreakSec, longEvery}
+ */
+
+import { copyFileSync, existsSync, readFileSync, statSync } from 'node:fs';
+import { dirname, join } from 'node:path';
+import { createHash } from 'node:crypto';
+import { fileURLToPath } from 'node:url';
+import { Lifecycle } from './lifecycle.js';
+import {
+  CATALOG, FEED_VALUE, RARITY_LABEL, RARITY_ORDER, WHEEL, MEAL_TOKEN_MAX,
+  pick, maySay, dayKey, activeStreak, ensureDay, hhmmOf, normalizeIssueAt, minutesOf,
+  nextIssueAt, planMealIssue, rollReward, markUnlocked,
+} from './meal.js';
+import {
+  DSH_HOME, STATE_FILE, BACKUP_DIR, BACKUP_KEEP,
+  defaultState, loadState, listBackups, backupNow, saveState,
+} from './save.js';
+import { createPoseEngine } from './pose.js';
+import { createPetBridge, PET_ROUTE } from './pet.js';
+import {
+  MOOD_LABEL, MOOD_FORCED,
+  resolveMood, reconcileMood,
+  MUTTER_MIN_MS, MUTTER_MAX_MS, MUTTER_HOURLY_MAX,
+  MUTTER_LINES, MUTTER_ANIM, quietHourValue, mutterGate,
+} from './mood.js';
+
+export const name = 'sharkpig-games';
+export const inject = ['webServer'];
+
+const ROUTE = '/sharkpig-games';
+
+/**
+ * 构建指纹（SPEC-C2）：把本文件与 client.js 的**内容 hash** 暴露到 /state.debug.build。
+ * 测试脚本拿它和仓库里的文件比对：不相等 ⇒ 这次跑的根本不是仓库这版代码，必须判红。
+ * 以前的问题正是"改了代码、测的是内存里旧的那份、报绿"。
+ */
+const SELF_FILE = fileURLToPath(import.meta.url);
+const CLIENT_FILE = join(dirname(SELF_FILE), 'client.js');
+function hashFile(p) {
+  try {
+    const buf = readFileSync(p);
+    return {
+      hash: createHash('sha256').update(buf).digest('hex').slice(0, 16),
+      bytes: buf.length,
+      at: Math.round(statSync(p).mtimeMs),
+    };
+  } catch {
+    return { hash: '', bytes: 0, at: 0 };
+  }
+}
+/**
+ * 构建指纹分两种，语义不同，别混：
+ *   · index —— **模块加载那一刻**的字节。它证明"正在跑的宿主代码就是这些字节"，
+ *     所以必须在模块求值时算一次，不能在请求时算（那样只能证明磁盘上的文件，证不了内存里的代码）。
+ *   · client —— **当前会被下发给浏览器的**字节。客户端脚本是每次请求从磁盘读的，
+ *     所以按 mtime 缓存、在请求时算才是正确语义（模块加载时算会永远停在进程启动那一版）。
+ * 2026-11-27 实测踩坑：client 用模块加载时算，改完 client.js 后线上自报永远是旧 hash，
+ * deploy 的构建自证必然失败，只能靠重启 dsh web 才能通过 —— 那是把"重启"当创可贴。
+ */
+const BUILD = { index: hashFile(SELF_FILE) };
+let clientBuildCache = { at: -1, info: null };
+function clientBuild() {
+  try {
+    const mtime = Math.round(statSync(CLIENT_FILE).mtimeMs);
+    if (clientBuildCache.info && clientBuildCache.at === mtime) return clientBuildCache.info;
+    const info = hashFile(CLIENT_FILE);
+    clientBuildCache = { at: mtime, info };
+    return info;
+  } catch {
+    return { hash: '', bytes: 0, at: 0 };
+  }
+}
+const buildSnapshot = () => ({ index: BUILD.index, client: clientBuild() });
+
+const OWNER = '🐷 鲨猪';
+
+/**
+ * 进程级诊断（只读排障用，不参与任何判定）。
+ *
+ * 为什么放在 globalThis：热重载时模块作用域可能被重新求值，只有进程级按 Symbol 取到的对象
+ * 才能跨实例累计。它回答的是一个历史上被猜了很久的问题——"旧实例的 apply/清理到底跑了没有"：
+ *   · applies       本进程 apply 了几次（热重载一次 +1）
+ *   · ctxDisposes   ctx.on('dispose') 触发了几次
+ *   · effectCleanups ctx.effect 的清理函数跑了几次（长轮询的 abort 就在它里面）
+ *   · pollers       当前登记在册的长轮询（id + 是否已 abort）；清理没跑的话旧条目会一直留着
+ * 注意：它不是"存活判定"，存活只问 lib/lifecycle.js（SPEC-C1）。
+ */
+const DIAG = Symbol.for('dsh-pet-games.diag.v1');
+/**
+ * 进程级 HTTP 探针 + 旧实例熔断（排障用；带调用栈）。
+ *
+ * 背景（2026-11-27 实测定位）：热重载后进程里可能还留着**旧版本模块**的 pollClicks 循环。
+ * 它跑的是老代码（用全局 fetch 长轮询 /menu/events），没有 life 检查，所以永远不会自己退出；
+ * 它在宠物端不停重挂 waiter，而 MenuRegistry 是"谁先跑完谁读走（读即清空）"，于是每一次点击
+ * 都可能被它吃掉（实测：老实例常驻时连点 30 次 30 次收不到；它有时排后时又碰巧能收到 →
+ * 这就是"偶发"的来源）。
+ *
+ * 当前版本的点击轮询走 node:http 独立短连接（见 lib/pet.js 的 menuEventsOnce），**不会**用 fetch 打
+ * /menu/events。所以本进程里任何"用 fetch 请求 /menu/events"的调用，都必然来自旧版本残留代码：
+ * 把它永久挂起（不发出请求、也不结算）即可让那些僵尸循环再也挂不上 waiter。
+ * 这不是存活判定（存活只问 lib/lifecycle.js，SPEC-C1），只是给"上一个版本的我"断电。
+ */
+const FETCH_WATCH = Symbol.for('dsh-pet-games.fetchwatch.v1');
+const FETCH_GUARD_VERSION = 2;   // 换逻辑时必须 +1，否则旧模块装的 wrapper 会被沿用（踩过）
+function watchMenuEventsCalls() {
+  let w = globalThis[FETCH_WATCH];
+  if (!w || typeof w !== 'object') {
+    w = { hits: 0, blocked: 0, lastAt: 0, samples: [] };
+    Object.defineProperty(globalThis, FETCH_WATCH, { value: w, configurable: true, writable: true, enumerable: false });
+  }
+  if (typeof w.hits !== 'number') w.hits = 0;
+  if (typeof w.blocked !== 'number') w.blocked = 0;
+  if (!Array.isArray(w.samples)) w.samples = [];
+  const isEvents = (u) => {
+    try { return String(u).includes('/menu/events'); } catch { return false; }
+  };
+  if (typeof globalThis.fetch === 'function' && globalThis.fetch.__spgGuardVersion !== FETCH_GUARD_VERSION) {
+    const orig = globalThis.fetch;
+    const wrapped = function (url, opts) {
+      if (isEvents(url)) {
+        w.lastAt = Date.now();
+        if (w.blocked === 0) {
+          // 只在第一次留证据：这是旧版本模块的 pollClicks（当前版本走独立短连接，不用 fetch）
+          w.hits++;
+          try { w.samples.push(new Error('trace').stack.split('\n').slice(2, 7).join(' << ')); } catch { /* ignore */ }
+          if (w.samples.length > 4) w.samples.shift();
+        }
+        w.blocked++;
+        return new Promise(() => {});   // 永不结算：旧循环停在 await 上，再也挂不上 waiter
+      }
+      return orig.call(this, url, opts);
+    };
+    wrapped.__spgGuardVersion = FETCH_GUARD_VERSION;
+    globalThis.fetch = wrapped;
+  }
+  return w;
+}
+function diag() {
+  let d = globalThis[DIAG];
+  if (!d || typeof d !== 'object') {
+    d = { applies: 0, ctxDisposes: 0, effectCleanups: 0, pollStarts: 0, listenerAdds: 0, listenerRemoves: 0, pollers: new Set() };
+    Object.defineProperty(globalThis, DIAG, { value: d, configurable: true, writable: true, enumerable: false });
+  }
+  // 旧代码版本留下的对象可能缺字段（热重载期间模块可能换版），补齐而不是崩
+  if (!(d.pollers instanceof Set)) d.pollers = new Set();
+  for (const k of ['applies', 'ctxDisposes', 'effectCleanups', 'pollStarts', 'listenerAdds', 'listenerRemoves']) {
+    if (typeof d[k] !== 'number' || !Number.isFinite(d[k])) d[k] = 0;
+  }
+  return d;
+}
+const GOBBLE_ANIM = '进食-快吃'; // 裁掉开头 1.7 秒静止：走到就跟上转身，不站着发懵  // 背过身猛吃，所有食物通用
+const PLACE_MODE_ENABLED = true; // 投放链路（走过去吃）暂不启用：位置协调 bug 太多         // 新素材装好后改 true
+
+/**
+ * 随时间衰减：每 X 分钟掉 1 点（0-100）
+ * 参考 MiroPets（同类虚拟宠物）：饥饿 -2/小时 = 50 小时清空；我们略快，留出投喂的意义。
+ *   satiety / thirst 都是 15 分钟/点 → 约 25 小时清空（≈ 每日 96 点消耗）
+ * 按"每天 4-6 轮番茄钟 + 2 次饭点转盘"校准：5 轮 + 2 转盘 ≈ 196 点收入 vs 192 点消耗，基本打平。
+ */
+const DECAY_MIN = { satiety: 15, thirst: 15 };
+/** 低于这个值才开始喊饿/渴 */
+const BEG_BELOW = 35;
+/** 两次喊话的最小间隔（毫秒） */
+const BEG_GAP_MS = 20 * 60000;
+/** 太饱时拒绝投喂的阈值 */
+const FULL_GUARD = 95;
+
+const FEED_LINES_EAT = ['好吃！', '唔…香', '这口真不错', '再来一份也行'];
+const FEED_LINES_DRINK = ['咕嘟咕嘟…', '好喝！', '解渴', '你也喝一口'];
+const FEED_LINES_COFFEE = ['这个点还喝咖啡？那我陪你到几点', '喝完这杯，再撑一轮', '咖啡管够，我管陪着'];
+const CANTEEN_REFUSE = ['吃不下了…', '再吃要撑死了', '等等，让我消化一下'];
+const GUARD_REPLAY_MS = 9_800;   // 站岗素材 10.042s；1 秒量化的 tick 下会落在第 10 拍 = 10.0s（片尾前 42ms）
+const MENU_REFRESH_MS = 30_000;
+
+
+/** 给前端看的目录：补上数值与稀有度文案（FEED_VALUE 定义在下面，用函数延迟取） */
+const catalogView = () =>
+  Object.fromEntries(
+    Object.entries(CATALOG).map(([k, v]) => [
+      k,
+      {
+        ...v,
+        rarityLabel: RARITY_LABEL[v.rarity] ?? '普通',
+        value: FEED_VALUE[v.rarity] ?? 18,
+      },
+    ]),
+  );
+
+
+/** 按时段挑开场语：凌晨别喊"早上好"，深夜别喊"加油" */
+function startLineFor(ts) {
+  const h = new Date(ts || Date.now()).getHours();
+  const pool =
+    h < 6 ? ['这个点还在？我陪你一会儿', '凌晨了，小声点干活', '夜猫子，开始吧']
+      : h < 11 ? ['早上好，开工', '早，今天第一轮', '清早适合做点难的']
+        : h < 14 ? ['中午也别闲着', '吃完饭来一轮', '午休时间，正好']
+          : h < 18 ? ['下午了，来一轮', '这个点最容易困，撑住', '下午茶时间——先做完再说']
+            : h < 22 ? ['晚上好，来一轮', '今天的收尾，开始吧', '晚上安静，适合专注']
+              : ['夜深了，这一轮做完就睡', '夜里的效率最高', '还醒着？那来一轮'];
+  return pool[Math.floor(Math.random() * pool.length)];
+}
+const LINE_SUPERVISE = [
+  '还剩 {m} 分钟',
+  '过半了',
+  '{m} 分钟，继续',
+  '快到头了',
+];
+const LINE_DONE = ['搞定！奖励拿去', '干得漂亮，这是你的', '这轮完成，休息一下'];
+const LINE_ABANDON = ['先歇着，{m} 分钟也不算白坐', '…行，下次再战', '那就先这样'];
+const LINE_NOTHING = ['这轮啥也没捞着，下次加油', '运气不好，空手而归'];
+const LINE_BONUS = ['塞不下那么多，这份直接进肚子了', '塞不下了，折算成饱食 +15'];
+
+/** 喂食台词：咖啡有自己的一套，零食/饮料分开 */
+function feedLineFor(item) {
+  if (!item) return pick(FEED_LINES_EAT);
+  if (item.kind === 'snack') return pick(FEED_LINES_EAT);
+  const key = String(item.key || '');
+  const isCoffee = /luckin|starbucks|coffee|咖啡/.test(key) || /瑞幸|咖啡/.test(String(item.name || ''));
+  return pick(isCoffee ? FEED_LINES_COFFEE : FEED_LINES_DRINK);
+}
+
+const nowMs = () => Date.now();
+const log = (m) => console.log('[sharkpig-games] ' + String(m));
+
+// （mmss 已被删除：全文无调用点）
+
+// ---------------------------------------------------------------- 插件主体
+
+export function apply(ctx) {
+  let state = loadState();
+
+  // ── 单实例权威（SPEC-C1）──────────────────────────────────────────────
+  // 必须在 apply 最早期创建：新实例一出现就取代旧实例，旧实例在飞的 tick/定时器会立刻拿到 false。
+  // 全插件所有"门"（落盘、tick、菜单、点击、姿态投递）都只问 alive()。
+  const life = new Lifecycle('spg');
+  const alive = () => life.isActive();
+  diag().applies++;
+  watchMenuEventsCalls();
+  // state 归属戳：写成字符串（旧版把对象身份令牌写进存档，JSON 里是 "{}"）
+  state.__spgOwner = life.id;
+
+  // 强制状态下的回应台词：点击被拦、或从菜单选动作时，让它说一句
+  const MOOD_SAY = {
+    full: {
+      click: [
+        '别戳了…撑得慌，动不了',
+        '吃太饱了，让我躺会儿',
+        '嗝…（肚皮朝上装死）',
+        '肚子好胀，起不来',
+        '再点我就赖着不动了',
+        '刚吃完，消化中…',
+      ],
+      menu: [
+        '菜单我看见了，但我懒得动',
+        '你要干嘛…我起不来',
+        '等我消化完再说吧',
+        '这时候开番茄钟？那我躺着陪你',
+        '别安排事了，先让我躺平',
+      ],
+    },
+    faint: {
+      click: [
+        '……（没反应）',
+        '（眼冒金星）别晃了…头晕',
+        '水…给我口水…',
+        '（舌头耷拉着，说不出话）',
+        '（听见了，可身体不听使唤）',
+        '……唔……',
+      ],
+      menu: [
+        '（昏迷中，无法回应）',
+        '菜单…看不清…',
+        '（只有微弱的呼吸声）',
+        '（动了动耳朵，没有更多反应）',
+        '……',
+      ],
+    },
+  };
+  let lastMoodSay = { text: '', at: 0 };
+  let moodWatchMiss = 0;
+  let moodWaitRetry = null;
+  let lastTickError = null;   // 最近一次 tick 异常（运行期健康度）
+  let moodWatchDiag = null;
+  const moodDiagCounts = { defer: 0, idleRepost: 0, backToPose: 0, reset: 0 };   // 分支计数（诊断）   // 看门狗诊断
+  let actionBusyUntil = 0;
+  let actionBusyName = '';
+  function markAction(ms, name) {
+    actionBusyUntil = Math.max(actionBusyUntil, nowMs() + ms);
+    actionBusyName = name || '';
+  }
+  const actionBusy = () => nowMs() < actionBusyUntil;
+
+  /** 强制状态下说一句；返回 { ok, reason, text } */
+  async function moodSay(kind) {
+    const mood = state.canteen && state.canteen.mood;
+    // 存档里只存 {code, sinceAt}，forced 要按 code 判（不能读 mood.forced）
+    if (!mood || !MOOD_FORCED[mood.code]) return { ok: false, reason: 'not-forced' };
+    const pool = (MOOD_SAY[mood.code] || {})[kind === 'menu' ? 'menu' : 'click'];
+    if (!pool || !pool.length) return { ok: false, reason: 'no-lines' };
+    const ts = nowMs();
+    if (ts - lastMoodSay.at < 6000) return { ok: false, reason: 'throttled', text: lastMoodSay.text };
+    const cand = pool.filter((x) => x !== lastMoodSay.text);
+    const text = cand[Math.floor(Math.random() * cand.length)] || pool[0];
+    lastMoodSay = { text, at: ts };
+    if (port) void pet.say(port, text, 3500);
+    return { ok: true, text, mood: mood.code };
+  }
+  // 新手礼包：第一次装好、库存还是空的时候给两份，避免"打开食堂什么都没有"
+  if (!state.starterGranted) {
+    state.starterGranted = true;
+    if (!Object.keys(state.inventory || {}).length) {
+      const commons = Object.keys(CATALOG).filter((k) => CATALOG[k].rarity === 'common');
+      const gift = [];
+      for (let i = 0; i < 2 && commons.length; i++) {
+        const k = commons[Math.floor(Math.random() * commons.length)];
+        state.inventory[k] = (state.inventory[k] ?? 0) + 1;
+        markUnlocked(state, k);
+        gift.push(CATALOG[k].name);
+      }
+      if (gift.length) console.log('[sharkpig-games] 新手礼包：' + gift.join('、'));
+    }
+    saveState(state, life);
+  }
+  let port = 0;
+  let ticking = null;
+  let lockTimer = null;
+  let lastGuardPost = 0;
+  let pendingFeed = false;   // 一次只允许一个投喂在飞行中（连点会绕过"太饱"判定）
+// 点击链路诊断（/state.debug.clicks）：长轮询是否在跑、轮询了几次、收到过什么事件。
+// purges = 接管/抢回队首时"注销+重注册"了几次；stolen = 被别的 waiter 先读走了几次。
+const clickDiag = { running: false, polls: 0, events: 0, idleReplies: 0, purges: 0, stolen: 0, lastAt: 0, lastLabel: '', lastReason: '', trace: [], inflightNow: 0, inflightPeak: 0 };
+// 「我是不是当前活动实例」只由 lib/lifecycle.js 的 Lifecycle 回答（SPEC-C1）。
+// 旧的 disposed / instanceActiveHook / __spgInst / __spgSaveToken / __poseInst 已全部删除。
+  // 宠物 HTTP 桥接（lib/pet.js）：petId / lockHandle / lastLockRenew / moodHoldLocked / lastPetError
+  // 都收敛到桥接实例内，index 只通过 getter/setter 读写，避免出现第二份真相。
+  const pet = createPetBridge({
+    life,
+    log,
+    now: nowMs,
+    settings: () => state.pomodoro,
+    owner: OWNER,
+    onEventInflight: (delta) => {
+      clickDiag.inflightNow += delta;
+      if (clickDiag.inflightNow > clickDiag.inflightPeak) clickDiag.inflightPeak = clickDiag.inflightNow;
+    },
+  });
+  let lastAnimResult = null;
+  let menuTimer = null;
+  let menuSig = '';
+  let pollAbort = null;
+
+  const readPort = () => {
+    port = typeof ctx.webServer?.port === 'number' ? ctx.webServer.port : 0;
+  };
+  readPort();
+  if (!port) {
+    // webServer 可能晚于插件启动就绪：持续重试，拿到为止
+    let tries = 0;
+    const retry = () => {
+      readPort();
+      if (port || tries++ > 60) return;
+      const id = setTimeout(retry, 1000);
+      if (typeof id.unref === 'function') id.unref();
+    };
+    const t = setTimeout(retry, 500);
+    if (typeof t.unref === 'function') t.unref();
+  }
+
+  // 落盘一律经过这里：先确认自己仍是活动实例，再打归属戳（SPEC-B1 / SPEC-C1）
+  const persist = () => {
+    if (!alive()) return false;
+    state.__spgOwner = life.id;
+    return saveState(state, life);
+  };
+  /** 收尾落盘：只给"仍在位"的实例用，防止旧实例把过期状态盖回去 */
+  const flush = () => {
+    state.__spgOwner = life.id;
+    return saveState(state, life, { force: true });
+  };
+  const P = () => state.pomodoro;
+
+  // ---------------------------------------------------------------- P2 强制状态动画仲裁（宿主内存状态机）
+  // idle → entering → looping（每 loopMs 重播）→ exiting → idle
+  // 状态机本身在 lib/pose.js（createPoseEngine）；这里只注入它需要的只读运行时事实。
+  const pose = createPoseEngine({
+    pet,
+    life,
+    log,
+    now: nowMs,
+    port: () => port,
+    pomodoroPhase: () => P() && P().phase,
+    actionBusyUntil: () => actionBusyUntil,
+    moodStateView: () => moodStateView(),
+  });
+
+  // 看门狗：dsh-pet 自己的点击回应/悬空等动画不走我们的锁，直接查它当前播的是哪段，
+  // 发现被顶掉就立刻把姿态按回去（最多 1.2 秒的视觉误差）
+  let moodWatchTimer = null;
+
+    /** 统一的状态视图：存档里只有 {code,sinceAt}，forced/label 一律现算，避免内部调用拿到不完整对象 */
+  function moodStateView() {
+    const raw = state.canteen && state.canteen.mood;
+    const code = (raw && raw.code) || 'ok';
+    return {
+      code,
+      label: MOOD_LABEL[code] || '正常',
+      forced: !!MOOD_FORCED[code],
+      sinceAt: (raw && raw.sinceAt) || 0,
+    };
+  }
+
+  // ---------------------------------------------------------------- P3 碎碎念时钟
+  let nextMutterAt = 0;
+  const randMutterGap = () => MUTTER_MIN_MS + Math.round(Math.random() * (MUTTER_MAX_MS - MUTTER_MIN_MS));
+
+  function initMutterClock() {
+    const nowT = Date.now();
+    let last = Number(state.canteen.lastMutterAt) || 0;
+    if (!Number.isFinite(last) || last < 0 || last > nowT) last = 0;
+    nextMutterAt = (last > 0 ? last : nowT) + randMutterGap();
+    if (nextMutterAt <= nowT) nextMutterAt = nowT + randMutterGap();
+  }
+  initMutterClock();
+
+  function pruneMutterLog(nowT) {
+    const c = state.canteen;
+    const arr = Array.isArray(c.mutterLog) ? c.mutterLog : [];
+    c.mutterLog = arr.filter((t) => Number.isFinite(Number(t)) && nowT - Number(t) < 3_600_000);
+    return c.mutterLog;
+  }
+
+  function pickMutterText(code) {
+    const pool = MUTTER_LINES[code] || [];
+    if (!pool.length) return '';
+    const last = state.canteen.lastMutterText;
+    const fresh = pool.filter((t) => t !== last);
+    const from = fresh.length ? fresh : pool;
+    return from[Math.floor(Math.random() * from.length)];
+  }
+
+  /** 好饿/好渴才碎碎念：12–25 分钟一次、每小时 ≤3 次、23–07 静默、面板开着不说 */
+  function maybeMutter(moodRes, nowT) {
+    const code = moodRes && moodRes.code;
+    if (code !== 'hungry' && code !== 'thirsty') return;
+    if (nowT < nextMutterAt) return;
+    const s = P();
+    const gate = mutterGate({
+      moodCode: code,
+      phase: s.phase,
+      dnd: !!(s.settings && s.settings.dnd),
+      panelOpen: !!openAt,
+      quiet: quietHourValue(new Date(nowT).getHours()),
+      recent: pruneMutterLog(nowT).length,
+    });
+    if (!gate.ok) {
+      if (gate.reason === 'hourly-limit') nextMutterAt = nowT + 5 * 60_000;
+      return;
+    }
+    const text = pickMutterText(code);
+    const anim = MUTTER_ANIM[code];
+    if (!text) return;
+    const c = state.canteen;
+    // 先落节流状态再说话：中途失败也不会下一 tick 重播
+    c.lastMutterAt = nowT;
+    c.lastMutterText = text;
+    c.mutterLog = [...pruneMutterLog(nowT), nowT].slice(-MUTTER_HOURLY_MAX * 2);
+    nextMutterAt = nowT + randMutterGap();
+    persist();
+    const withAnim = !(s.settings && s.settings.sound === false);
+    void (async () => {
+      await pet.say(port, text, 5000);
+      // settings.sound === false：照说，但不配动画
+      if (withAnim) {
+      markAction(2600, 'aftertaste');
+      await pet.animByName(port, anim);
+    }
+    })();
+  }
+
+  const remainMs = () => {
+    const s = P();
+    if (s.phase === 'paused') return Math.max(0, s.pausedRemainMs);
+    if (s.phase === 'idle') return 0;
+    return Math.max(0, s.endsAt - nowMs());
+  };
+
+  // 菜单只是入口；开始/设置都在贴着宠物的小面板里
+  // 同一个 owner 下的两个入口；菜单里不放数值（面板里看）
+  // 菜单里的勿扰项跟着状态变，用户不用进面板也能静音
+  const menuLabels = () => [
+    '🍅 番茄钟',
+    '🐷 猪猪食堂',
+    (P().settings && P().settings.dnd) ? '🔕 勿扰：开' : '🔔 勿扰：关',
+  ];
+
+  async function syncMenu(force = false) {
+  if (!alive()) return;   // 只有卸载后才不注册；菜单注册必须始终允许（实例门在这里会挡住注册）
+    const labels = menuLabels();
+    const sig = labels.join('|');
+    if (!force && sig === menuSig) return;
+    menuSig = sig;
+    if (!port) return;
+    try {
+      await fetch(`http://127.0.0.1:${port}${PET_ROUTE}/menu/item`, {
+        method: 'POST',
+        headers: { 'content-type': 'application/json; charset=utf-8' },
+        body: JSON.stringify({ owner: OWNER, labels }),
+        signal: AbortSignal.timeout ? AbortSignal.timeout(3000) : undefined,
+      });
+    } catch {
+      /* ignore */
+    }
+  }
+
+  /**
+   * 定时发饭票：tick 与启动时调用。
+   * 离线补发当天已过的发放点；跨天只补当天（不补前几天）；上限 2 张，超出作废。
+   */
+  async function syncMealTokens(nowOverride) {
+    const c = state.canteen;
+    const plan = planMealIssue({
+      now: nowOverride ? new Date(nowOverride) : new Date(),
+      settings: P().settings,
+      tokens: c.tokens,
+      issued: c.issued,
+    });
+    if (!plan.changed) return { changed: false, tokens: plan.tokens };
+    c.tokens = plan.tokens;
+    c.issued = { day: plan.day, slots: plan.slots };
+    persist();
+    void syncMenu(true);   // 菜单文案不含饭票，sig 不变时 syncMenu 自己会跳过
+    log('饭票同步：今天已发 ' + plan.slots.join(' / ') + '，当前 ' + plan.tokens + ' 张');
+    return { changed: true, tokens: plan.tokens };
+  }
+
+  // 站岗由 1 秒主时钟 drive（见 tick），这里保留空函数避免调用点报错
+  const startGuardLoop = () => {};
+  const stopGuardLoop = () => {};
+
+  async function enterIdle() {
+    const s = P();
+    s.phase = 'idle';
+    s.endsAt = 0;
+    s.pausedRemainMs = 0;
+    stopGuardLoop();
+    if (port) await pet.unlock(port);
+    persist();
+    await syncMenu(true);
+  }
+
+  async function startFocus(focusSec) {
+    const s = P();
+    const dur = Number.isFinite(focusSec) && focusSec >= 60 ? Math.round(focusSec) : s.settings.focusSec;
+    s.focusSec = dur;
+    s.phase = 'focus';
+    s.roundStartedAt = nowMs();
+    s.endsAt = s.roundStartedAt + dur * 1000;
+    s.pausedRemainMs = 0;
+    s.lastBeatMin = Math.ceil(dur / 60);
+    s.lastAbandonRemainMs = 0;   // 新的一轮开始了，旧的撤销机会失效
+    s.pausedTotalMs = 0;   // 本轮累计暂停时长
+    s.interrupts = 0;      // 本轮被打断次数
+    persist();
+    await syncMenu(true);
+    if (port) {
+      startGuardLoop();
+      if (maySay('start', s.settings)) void pet.say(port, startLineFor(), 5000);
+    }
+  }
+
+  async function finishFocus(completed) {
+    const s = P();
+    const now = nowMs();
+    const remainBefore = s.phase === 'paused' ? Math.max(0, s.pausedRemainMs || 0) : Math.max(0, (s.endsAt || 0) - now);
+
+    // 放弃时用"实际专注时长"（扣掉暂停时间）
+    const focusMs = Number(s.focusSec ?? s.settings.focusSec ?? 1500) * 1000;
+    const pausedSoFar = (s.pausedTotalMs || 0) + (s.phase === 'paused' && s.pausedAt ? now - s.pausedAt : 0);
+    const elapsed = Math.max(60000, Math.min(focusMs, now - (s.roundStartedAt || now) - pausedSoFar));
+    const mins = Math.max(1, Math.round(elapsed / 60000));
+
+    stopGuardLoop();
+
+    // —— 状态与发奖必须在任何 await 之前一次性落定，否则 tick 重入会重复结算 ——
+    let reward = { type: 'none' };
+    if (!completed) {
+      s.phase = 'idle';
+      s.endsAt = 0;
+      s.pausedRemainMs = 0;
+      s.lastAbandonRemainMs = remainBefore;
+      persist();
+    } else {
+      ensureDay(s);
+      s.roundsToday = (s.roundsToday || 0) + 1;
+      s.roundsTotal = (s.roundsTotal || 0) + 1;
+
+      // —— 长期反馈：每日轮数 + 连续天数 ——
+      const today = dayKey();
+      if (!state.dayStats || typeof state.dayStats !== 'object') state.dayStats = {};
+      state.dayStats[today] = (state.dayStats[today] || 0) + 1;
+      // 只留最近 30 天，别让存档无限长
+      const keys = Object.keys(state.dayStats).sort();
+      if (keys.length > 30) for (const k of keys.slice(0, keys.length - 30)) delete state.dayStats[k];
+
+      const streak = state.streak && typeof state.streak === 'object' ? state.streak : { days: 0, last: '' };
+      if (streak.last !== today) {
+        const y = new Date(Date.now() - 86400000);
+        const yKey = y.getFullYear() + '-' + String(y.getMonth() + 1).padStart(2, '0') + '-' + String(y.getDate()).padStart(2, '0');
+        const continueStreak = !!streak.last && streak.last === yKey;
+        if (!continueStreak) {
+          // 断签（或首轮）：把旧连签的「天数 + 区间两端」一起存下来，供"上次连续 N 天"显示
+          if (streak.last) streak.prev = { days: streak.days || 0, from: streak.from || streak.last, to: streak.last };
+          streak.from = today;
+        }
+        if (!streak.from) streak.from = streak.last || today;   // 老档兼容：没有 from 就补上
+        streak.days = continueStreak ? (streak.days || 0) + 1 : 1;
+        streak.last = today;
+      }
+      state.streak = streak;
+      // 净专注 = 计划时长 − 暂停累计（暂停 10 分钟就不再记 25 分）
+      const netSec = Math.max(60, Math.round((Number(s.focusSec ?? s.settings.focusSec ?? 1500) * 1000 - (s.pausedTotalMs || 0)) / 1000));
+      state.focusTotalSec = Number(state.focusTotalSec ?? 0) + netSec;
+      state.interruptsTotal = Number(state.interruptsTotal ?? 0) + (s.interrupts || 0);
+
+      // 里程碑：累计轮数到点就记一次
+      const MILESTONES = [10, 30, 60, 100, 200, 365];
+      if (!Array.isArray(state.milestones)) state.milestones = [];
+      for (const m of MILESTONES) {
+        if (state.roundsTotal >= m && !state.milestones.includes(m)) state.milestones.push(m);
+      }
+
+      reward = rollReward(state);
+      // 库存满了就换一个同类食材，避免"给了但没给"
+      if (reward.type === 'item' && (state.inventory[reward.key] ?? 0) >= 99) {
+        // 同类满了换同类；同类全满就换任意有空位的；实在都满，折算成一口吃的
+        const alt = Object.keys(CATALOG).find((k) => CATALOG[k].kind === CATALOG[reward.key].kind && (state.inventory[k] ?? 0) < 99)
+          || Object.keys(CATALOG).find((k) => (state.inventory[k] ?? 0) < 99);
+        if (alt) {
+          reward = { ...reward, key: alt, item: CATALOG[alt] };
+        } else {
+          state.canteen.satiety = Math.min(100, state.canteen.satiety + 15);
+          reward = { type: 'bonus', text: '塞不下了，这份直接进肚子（饱食 +15）' };
+        }
+      }
+      if (reward.type === 'item') {
+        state.inventory[reward.key] = Math.min(99, (state.inventory[reward.key] ?? 0) + 1);
+        if (!Array.isArray(state.rewardHistory)) state.rewardHistory = [];
+        state.rewardHistory.push({ key: reward.key, at: now });
+        if (state.rewardHistory.length > 12) state.rewardHistory = state.rewardHistory.slice(-12);
+        markUnlocked(state, reward.key);
+      }
+      state.lastReward = { ...reward, at: now };
+
+      const st = s.settings;
+      s.cycleCount = (s.cycleCount || 0) + 1;   // 与日历日解耦：跨午夜也不会把第 4 轮降级成短休息
+      const long = st.longEvery > 0 && s.cycleCount % st.longEvery === 0;
+      s.breakSec = long ? st.longBreakSec : st.shortBreakSec;   // 环形进度盘要按真实时长算
+      s.phase = 'break';
+      s.endsAt = now + s.breakSec * 1000;
+      s.interrupts = 0;   // 本轮结束，打断计数归零（总计数在 state.interruptsTotal）
+      persist();
+
+      // 完成一轮：弹出番茄钟面板（带 token 的一次性信号）
+      if (s.settings.autoOpen !== false) {
+        openPanel = 'pomodoro';
+        flushOpenWaiters();
+        openAt = now;
+        const token = openAt;
+        setTimeout(() => {
+          if (openAt === token) openAt = 0;
+        }, 6000);
+      } else {
+        state.rewardUnseen = now;   // 不弹面板，改用角标提示
+      }
+    }
+
+    if (port) await pet.unlock(port);
+    await syncMenu(true);
+    if (!port) return;
+
+    if (!completed) {
+      await pet.say(port, pick(LINE_ABANDON, { m: mins }), 5000);
+      await pet.animByName(port, '碎碎念-叉腰叹气');
+      return;
+    }
+    if (reward.type === 'item') {
+      const foodTxt = reward && reward.item ? ' ' + reward.item.emoji + ' ' + reward.item.name : '';
+      const nth = Number(s.roundsToday || 0);
+      const streak = activeStreak(state);
+      const hh = new Date(now).getHours();
+      const nthTxt = nth >= 3 ? '（今天第 ' + nth + ' 轮）' : '';
+      // 深夜或今天已经做过 3 轮以上：允许收工，别一直画饼
+      const wrapTxt = hh >= 23 || hh < 5 ? '，这个点了，做完就睡' : nth >= 4 ? '，今天够了' : '';
+      const streakTxt = streak >= 7 ? '，第 ' + streak + ' 天了' : '';
+      await pet.say(port, pick(LINE_DONE) + foodTxt + nthTxt + streakTxt + wrapTxt, 6000);
+      markAction(2200, 'click');
+      // 庆祝片播完会由宠物端自己回 idle（锁已释放、未 frozen），不需要我们再投一次。
+      // 之前这里有段 setTimeout 回待机，判的是 phase!=='idle'，而结算后相位是 'break' → 永不执行，已删。
+      await pet.animByName(port, '点击回应-开心跃动');
+    } else {
+      await pet.say(port, pick(reward.type === 'bonus' ? LINE_BONUS : LINE_NOTHING), 6000);
+      await pet.animByName(port, '碎碎念-摊手耸肩');
+    }
+  }
+
+  async function tick() {
+    if (!alive()) return;
+    const s = P();
+    ensureDay(s);
+    // —— 饭票：到点自动发（离线补当天已过的点，上限 2 张）——
+    void syncMealTokens();
+    // 插件被关了很久（>2h）且这轮早该结束：按失效处理，别第二天开机白拿奖励
+    if (s.phase === 'focus' && s.endsAt > 0 && Date.now() - s.endsAt > 2 * 3600 * 1000) {
+      s.phase = 'idle';
+      s.endsAt = 0;
+      s.pausedRemainMs = 0;
+      s.lastExpired = { at: Date.now(), focusSec: s.focusSec || 0 };
+      persist();
+      log('本轮已过期（离开超过 2 小时），不计奖励');
+    }
+    // 合盖/休眠：两次 tick 间隔过大说明机器睡过，把这段顺延掉，别当成"专注完成"
+    {
+      const nowTick = Date.now();
+      const gap = s.lastTickAt ? nowTick - s.lastTickAt : 0;
+      s.lastTickAt = nowTick;
+      if (gap > 90 * 1000 && s.phase === 'focus' && s.endsAt > 0) {
+        s.endsAt += gap;
+        persist();   // 顺延要立刻落盘，否则短时间连崩两次会重复顺延
+        log('检测到 ' + Math.round(gap / 60000) + ' 分钟休眠，已顺延本轮结束时间');
+      }
+    }
+    // —— 食堂：饱食/水分随时间下降 ——
+    {
+      const c = state.canteen;
+      const nowT = Date.now();
+      if (!c.lastDecayAt) c.lastDecayAt = nowT;
+      // 离线/睡眠最多按 8 小时结算，避免一觉醒来直接见底
+      const rawMin = (nowT - c.lastDecayAt) / 60000;
+      const min = Math.min(rawMin, 8 * 60);
+        // 系统时间被回拨（甚至到未来）时不要永久冻结衰减
+        if (min < 0 || !Number.isFinite(min)) {
+          c.lastDecayAt = nowT;
+        } else if (min > 0.05) {
+        c.satiety = Math.max(0, c.satiety - min / DECAY_MIN.satiety);
+        c.thirst = Math.max(0, c.thirst - min / DECAY_MIN.thirst);
+        c.lastDecayAt = nowT;
+        // —— 关系层：每天第一次见面，说一句"它记得你"的话 ——
+    if (maySay('beg', s.settings) && port) {
+      const todayM = dayKey();
+      if (state.lastSeenDay !== todayM) {
+        const stats = state.dayStats || {};
+        const y = new Date(nowT - 86400000);
+        const yKey = y.getFullYear() + '-' + String(y.getMonth() + 1).padStart(2, '0') + '-' + String(y.getDate()).padStart(2, '0');
+        const yRounds = stats[yKey] || 0;
+        const gapDays = state.lastSeenDay ? Math.round((new Date(todayM) - new Date(state.lastSeenDay)) / 86400000) : 0;
+        const fav = Object.entries(state.feedCounts || {}).sort((a, b2) => b2[1] - a[1])[0];
+        let line = '';
+        if (gapDays >= 2) line = gapDays + ' 天没见，我以为你把我删了';
+        else if (activeStreak(state) >= 2) line = '连续第 ' + activeStreak(state) + ' 天，今天来一轮？';
+        else if (yRounds > 0) line = '昨天做了 ' + yRounds + ' 轮，今天呢？';
+        else if (fav && CATALOG[fav[0]]) line = '上次那个' + CATALOG[fav[0]].name + '，还有吗';
+        if (line) void pet.say(port, line, 5000);
+        state.lastSeenDay = todayM;
+      }
+    }
+
+        // 只在它闲着的时候嘟囔，专注中不打断
+        const idle = s.phase === 'idle';
+        if (port && idle && maySay('beg', s.settings) && c.satiety < BEG_BELOW && nowT - (c.lastBegFood ?? 0) > BEG_GAP_MS) {
+          c.lastBegFood = nowT;
+          void pet.say(port, pick(['有点饿了…', '肚子在叫', '想吃点东西']), 4000);
+        }
+        if (port && idle && maySay('beg', s.settings) && c.thirst < BEG_BELOW && nowT - (c.lastBegDrink ?? 0) > BEG_GAP_MS) {
+          c.lastBegDrink = nowT;
+          void pet.say(port, pick(['好渴…', '想喝点什么', '嘴巴干了']), 4000);
+        }
+
+        if (++canteenSaveTick >= 30) {
+          canteenSaveTick = 0;
+          persist();
+          void syncMenu(true);
+        }
+      }
+    }
+    // —— 状态判定 / 强制状态动画仲裁 / 碎碎念：每 tick 都跑 ——
+    // 不放在衰减分支里：系统时间被回拨、衰减被冻住时，状态和动画也得继续推进
+    {
+      const moodNowT = Date.now();
+      const moodNowRes = reconcileMood(state.canteen, moodNowT);
+      if (moodNowRes.changed) persist();
+      if (port) {
+        await pose.sync(moodNowRes);
+        maybeMutter(moodNowRes, moodNowT);
+      }
+    }
+    // —— 番茄钟站岗：每 2.5s 续租锁，每 10.2s 无条件重播动画 ——
+    if (s.phase === 'focus' && port && !pet.isHoldLocked()) {
+      const nowT = Date.now();
+      if (nowT - pet.getLastLockRenew() >= 2500) {
+        pet.setLastLockRenew(nowT);
+        await pet.lock(port);
+      }
+      if (pet.getLockHandle() && nowT - lastGuardPost >= GUARD_REPLAY_MS) {
+        lastGuardPost = nowT;
+        lastAnimResult = await pet.animByUrl(port, pet.guardUrl(port));
+        if (lastAnimResult && lastAnimResult.ok === false) log('站岗动画被拒：' + JSON.stringify(lastAnimResult));
+      }
+    }
+    if (s.phase === 'idle' || s.phase === 'paused') return;
+    if (nowMs() >= s.endsAt) {
+      if (s.phase === 'focus') await finishFocus(true);
+      else if (s.phase === 'break') {
+        s.phase = 'idle';
+        s.endsAt = 0;
+        persist();
+        await syncMenu(true);
+        if (port) await pet.say(port, '休息结束，下一轮？', 4000);
+      }
+      return;
+    }
+    if (s.phase === 'focus') {
+      const leftMin = Math.ceil((s.endsAt - nowMs()) / 60000);
+      if (s.lastBeatMin - leftMin >= 5) {
+        s.lastBeatMin = leftMin;
+        // 按进度选词：20% 别说"过半了"
+        const totalMin = Math.max(1, Math.round((Number(s.focusSec) || 1500) / 60));
+        const donePct = Math.min(1, Math.max(0, (totalMin - leftMin) / totalMin));
+        const text = donePct >= 0.8 ? pick(['快到头了', '最后一小段']) : donePct >= 0.5 ? '过半了' : '还剩 ' + leftMin + ' 分钟';
+        state.lastSupervise = { text, m: leftMin, at: nowMs() };
+        // 安静模式：只在面板里显示，不在嘴边冒泡
+        if (port && maySay('supervise', s.settings)) await pet.say(port, text, 4000);
+      }
+    }
+  }
+
+  let lastClick = null;
+  let openAt = 0;
+  // 面板打开的长轮询：菜单点击后立即唤醒前端，省掉 1 秒轮询延迟
+  const openWaiters = new Set();
+  function flushOpenWaiters() {
+    const v = { openAt, openPanel };
+    for (const w of Array.from(openWaiters)) {
+      try { w(v); } catch { /* ignore */ }
+    }
+    openWaiters.clear();
+  }
+  let openPanel = 'pomodoro';
+  let canteenSaveTick = 0;
+  let selftest = null;
+  let feedDebug = null;
+  let lastPos = null;
+  let feedSeq = 0; // 每次投喂自增，用来作废旧的「回到待机」定时器 // 页面每秒上报的真实位置（比例坐标）
+  let selftestAt = 0;
+
+  async function handleLabel(label) {
+  clickDiag.events++; clickDiag.lastAt = Date.now(); clickDiag.lastLabel = String(label || '');
+    lastClick = { label, at: nowMs() };
+    if (label.includes('勿扰')) {
+      const s = P();
+      s.settings.dnd = !s.settings.dnd;
+      persist();
+      await syncMenu(true);
+      if (port) {
+        void pet.say(port, s.settings.dnd ? '好，我不吵你了' : '那我继续陪你', 3000);
+      }
+      return;
+    }
+    if (label.includes('猪猪食堂') || label.startsWith('🍖')) {
+      const token = nowMs();
+      openAt = token;
+      openPanel = 'canteen';
+      flushOpenWaiters();
+      setTimeout(() => {
+        if (openAt === token) openAt = 0;
+      }, 4000);
+      return;
+    }
+    // 番茄钟菜单项：打开番茄钟面板
+    if (label.includes('番茄钟') || label.startsWith('🍅')) {
+      const token = nowMs();
+      openAt = token;
+      openPanel = 'pomodoro';
+      flushOpenWaiters();
+      // 一次性信号：4 秒后清零，避免前端重挂载时又弹出来
+      setTimeout(() => {
+        if (openAt === token) openAt = 0;
+      }, 4000);
+    }
+  }
+
+  // ── 菜单点击长轮询 ────────────────────────────────────────────────────────
+  // 宠物端 MenuRegistry 的语义（读源码 + 实测，见 BUGFIX-TASKS.md B 节）：
+  //   · 同一个 owner 可以同时挂多个 waiter；一次 click 会把它们**全部**叫醒；
+  //   · 醒来的 waiter 谁先跑完 poll()，谁就把触发标记读走（读取即清空），其余人拿到全 null；
+  //   · waiter 是**服务端对象**：客户端 abort / 断连**不会**把它摘掉，它要等下一次点击或超时。
+  // 所以热重载时旧实例那个"停泊中"的 waiter 排在新实例前面，点击被它读走，新实例永远收不到。
+  // 客户端这边做两件事：
+  //   1) 每一轮（尤其每次 await 之后）都问 life.isActive()，被取代立即 return（SPEC-C1，
+  //      不允许再引入第二套存活判定）；
+  //   2) 接管时先注销一次菜单再重注册——只有"注销"能叫醒旧 waiter 又不投喂它（醒来看到
+  //      owner 已注销 → 404 → 下一轮自查存活后退出），随后自己立刻重新排队，站到队首。
+  const CLICK_WAIT_MS = 8000;    // 低于宠物端 10s 上限，超时时刻可控（全 null 回复的判据要用）
+  const CLICK_STOLEN_MS = 5000;  // 空回复早于这个时刻 = 有别的 waiter 比我们先读走了 → 被偷
+  const pollSleep = (ms) => new Promise((res) => setTimeout(res, ms));
+
+  /** 注销一次再重注册：把排在队首的旧 waiter 叫醒清掉，然后自己重新排到队首。 */
+  async function reapMenuWaiters(ac) {
+    if (!alive() || !port) return false;
+    try {
+      const r = await fetch(
+        `http://127.0.0.1:${port}${PET_ROUTE}/menu/item?owner=${encodeURIComponent(OWNER)}`,
+        { method: 'DELETE', signal: ac.signal },
+      );
+      if (!alive()) return false;   // 期间自己被取代：别把新实例刚注册的菜单也带走
+      if (!r.ok) return false;
+      clickDiag.purges++;
+    } catch {
+      return false;
+    }
+    menuSig = '';                   // 菜单刚被注销，强制重注册
+    await syncMenu(true);
+    return alive();
+  }
+
+  async function pollClicks(ac) {
+    if (!alive()) return;   // 只有卸载后才停：这一层若被实例门挡住，点击就没人接了（delivered:false）
+    const self = { id: life.id, ac };
+    diag().pollers.add(self);
+    clickDiag.running = true;
+    try {
+      // 热重载接管：先叫醒上一实例残留的 waiter，再排队。
+      // 为什么要清两次：上一实例被取代时可能正好有一条请求"在飞"，它会在我们的 DELETE
+      // **之后**才落到宠物端并占住队首（DELETE 叫不醒还不存在的东西）。等它落定再清一次，
+      // 队首才干净。这段窗口只有几百毫秒，之后才真正开始排队。
+      // 冷启动（epoch 1）没有旧 waiter，别动菜单，免得白闪一下。
+      if (life.epoch > 1) {
+        await reapMenuWaiters(ac);
+        if (!alive()) return;
+        await pollSleep(400);
+        if (!alive()) return;
+        await reapMenuWaiters(ac);
+        if (!alive()) return;
+      }
+      diag().pollStarts++;
+      while (!ac.signal.aborted) {
+        if (!alive()) return;
+        clickDiag.polls++;
+        if (!port) {
+          await pollSleep(1000);
+          continue;
+        }
+        const t0 = Date.now();
+        let j;
+        try {
+          j = await pet.menuEventsOnce(port, CLICK_WAIT_MS, ac);
+          if (!alive()) return;
+        } catch {
+          if (ac.signal.aborted || !alive()) return;
+          await pollSleep(1500);
+          continue;
+        }
+        if (!alive()) return;
+        if (!j?.ok) {
+          clickDiag.lastReason = String(j?.reason || 'not-ok');
+          if (j?.reason === 'unknown-owner') await syncMenu(true);
+          await pollSleep(500);
+          continue;
+        }
+        const evs = j.events;
+        // events 是完整映射 { label: petId | null }，只有值非 null 的才是"这次被点了"
+        let labels = [];
+        if (Array.isArray(evs)) {
+          labels = evs.map((e) => (typeof e === 'string' ? e : String(e?.label ?? '')));
+        } else if (evs && typeof evs === 'object') {
+          labels = Object.entries(evs)
+            .filter(([, v]) => v !== null && v !== undefined && v !== false)
+            .map(([k]) => k);
+        }
+        if (!labels.length) {
+          clickDiag.idleReplies++;
+          clickDiag.trace.push({ park: t0, ms: Date.now() - t0, n: 0, reaps: clickDiag.purges });
+          if (clickDiag.trace.length > 12) clickDiag.trace.shift();
+          // 超时才会在 CLICK_WAIT_MS 之后返回全 null；提前返回说明队首还有别的 waiter
+          // 把这次点击读走了。重新排队抢回队首（配合下面的探针定位是谁在偷）。
+          if (Date.now() - t0 < CLICK_STOLEN_MS) {
+            clickDiag.stolen++;
+            await reapMenuWaiters(ac);
+          }
+          continue;
+        }
+        clickDiag.trace.push({ park: t0, ms: Date.now() - t0, n: labels.length, reaps: clickDiag.purges });
+        if (clickDiag.trace.length > 12) clickDiag.trace.shift();
+        for (const label of labels) {
+          if (!label) continue;
+          if (!alive()) return;
+          try {
+            await handleLabel(String(label));
+          } catch (err) {
+            lastClick = { label, at: nowMs(), error: String(err) };
+          }
+          if (!alive()) return;
+        }
+      }
+    } finally {
+      diag().pollers.delete(self);
+      clickDiag.running = false;
+    }
+  }
+
+  // ---------- 路由 ----------
+
+  const json = (res, status, obj) => {
+    res.statusCode = status;
+    res.setHeader('content-type', 'application/json; charset=utf-8');
+    res.end(JSON.stringify(obj));
+  };
+
+  /** 统一解析 JSON body：空 → {}；非对象（null/1/"x"/[]）→ null，调用方回 400 */
+  async function readJsonBody(req) {
+    const raw = String((await readBody(req)) || '');
+    if (!raw.trim()) return {};
+    const parsed = JSON.parse(raw);   // 语法错误交给上层 catch → 400
+    if (!parsed || typeof parsed !== 'object' || Array.isArray(parsed)) return null;
+    return parsed;
+  }
+
+  const readBody = (req) =>
+    new Promise((resolve) => {
+      let buf = '';
+      let done = false;
+      const finish = (v) => {
+        if (done) return;
+        done = true;
+        resolve(v);
+      };
+      // 客户端只发 headers 不发 body 时不能永远挂着
+      const timer = setTimeout(() => finish(''), 8000);
+      if (typeof timer.unref === 'function') timer.unref();
+      req.on('data', (c) => {
+        buf += c;
+        if (buf.length > 1e6) {
+          finish('');
+          try { req.destroy(); } catch { /* ignore */ }
+        }
+      });
+      req.on('end', () => { clearTimeout(timer); finish(buf); });
+      req.on('close', () => { clearTimeout(timer); finish(buf); });
+      req.on('error', () => { clearTimeout(timer); finish(''); });
+    });
+
+  /** 给前端/P2 动画仲裁用：始终返回 code/label/forced/sinceAt 四件套 */
+  const moodView = (ts) => {
+    const r = reconcileMood(state.canteen, ts);
+    return { code: r.code, label: r.label, forced: r.forced, sinceAt: r.sinceAt };
+  };
+
+  const snapshot = () => {
+    // 一次遍历算完 14 天：今日/近 7 天/前 7 天/逐日数组共用，避免每个请求 21 次 new Date
+    const agg = (() => {
+      const stats = state.dayStats || {};
+      let weekNow = 0;
+      let weekPrev = 0;
+      const d7 = [];
+      for (let i = 0; i < 14; i++) {
+        const k = dayKey(new Date(Date.now() - i * 86400000));
+        const c = stats[k] || 0;
+        if (i < 7) {
+          weekNow += c;
+          d7.unshift({ d: k, n: c });
+        } else {
+          weekPrev += c;
+        }
+      }
+      return { weekNow, weekPrev, d7 };
+    })();
+    const s = P();
+    return {
+      ok: true,
+      phase: s.phase,
+      endsAt: s.endsAt,
+      remainMs: remainMs(),
+      totalMs: (s.phase === 'break' ? (s.breakSec ?? s.settings.shortBreakSec) : s.focusSec) * 1000,
+      roundsToday: s.roundsToday,
+      roundsTotal: s.roundsTotal,
+      breakLong: !!s.breakSec && s.breakSec > (s.settings.shortBreakSec || 0),
+      pity: Number(state.pity || 0),
+      achievedAll: state.achievedAll || 0,
+      interruptsToday: s.interrupts || 0,
+      interruptsTotal: state.interruptsTotal || 0,
+      streakDays: activeStreak(state),
+      streakRange: (() => {
+        const s = state.streak;
+        if (!s || !s.last) return null;
+        const to = new Date(s.last + 'T00:00:00');
+        if (Number.isNaN(to.getTime())) return null;
+        const fmt = (d) => (d.getMonth() + 1) + '/' + d.getDate();
+        // 有落盘的起点就用它（真实区间）；老档没有 from 时才退回"按天数反推"
+        if (s.from) {
+          const from = new Date(s.from + 'T00:00:00');
+          if (!Number.isNaN(from.getTime())) return { from: fmt(from), to: fmt(to) };
+        }
+        // 老档没有 from：只有 days===1 时能确定区间就是当天；多天且无起点则不给区间（避免造假）
+        if (Number(s.days) === 1) return { from: fmt(to), to: fmt(to) };
+        return null;
+      })(),
+      streakPrevRange: (() => {
+        const p = state.streak && state.streak.prev;
+        if (!p || typeof p !== 'object' || !p.from || !p.to) return null;
+        const f = new Date(p.from + 'T00:00:00');
+        const t = new Date(p.to + 'T00:00:00');
+        if (Number.isNaN(f.getTime()) || Number.isNaN(t.getTime())) return null;
+        const fmt = (d) => (d.getMonth() + 1) + '/' + d.getDate();
+        return { from: fmt(f), to: fmt(t) };
+      })(),
+      streakLast: (() => {
+        const p = state.streak && state.streak.prev;
+        if (typeof p === 'number') return p;            // 老档
+        if (p && typeof p.days === 'number') return p.days;
+        return (state.streak && state.streak.days) || 0;
+      })(),   // 断签前的连续天数，用于"上次连续 N 天"
+      weekRounds: agg.weekNow,
+      milestones: state.milestones || [],
+      dayStats7: agg.d7,
+      weekBeforeRounds: agg.weekPrev,
+      focusTotalSec: Number(state.focusTotalSec ?? 0),
+      focusSec: s.focusSec,
+      settings: s.settings,
+      inventory: state.inventory,
+      unlocked: state.unlocked || {},
+      lastReward: state.lastReward,
+      lastSupervise: state.lastSupervise || null,
+      rewardHistory: state.rewardHistory || [],
+      rewardUnseen: state.rewardUnseen || 0,
+      lastExpired: state.lastExpired || null,
+      undoAbandon: s.phase === 'idle' && s.lastAbandonRemainMs > 0 ? { remainMs: s.lastAbandonRemainMs } : null,
+      openAt,
+      openPanel,
+      canteen: {
+        ...state.canteen,
+        mood: moodView(nowMs()),
+        decayMin: DECAY_MIN,
+        begBelow: BEG_BELOW,
+        fullGuard: FULL_GUARD,
+        meal: (() => {
+          const c = state.canteen;
+          const tokens = Math.max(0, Math.min(MEAL_TOKEN_MAX, Math.round(Number(c.tokens) || 0)));
+          return {
+            tokens,
+            max: MEAL_TOKEN_MAX,
+            nextAt: nextIssueAt(new Date(), P().settings),
+            issueAt: normalizeIssueAt(P().settings.mealIssueAt),
+            wheel: WHEEL,
+          };
+        })(),
+      },
+      selftestAt,
+      lastPos,
+      selftest,
+      debug: {
+        // 构建指纹（SPEC-C2）：测试脚本拿它比对仓库文件，不一致即"测的不是这版代码"
+        build: buildSnapshot(),
+        // 单实例权威快照（SPEC-C1）
+        instance: life.snapshot(),
+        clicks: {
+          ...clickDiag,
+          running: clickDiag.running && alive(),
+          // 进程级排障：证明旧实例的清理跑没跑、还有几个长轮询在册（判定只看 life）
+          life: {
+            applies: diag().applies,
+            ctxDisposes: diag().ctxDisposes,
+            effectCleanups: diag().effectCleanups,
+            pollStarts: diag().pollStarts,
+            // 每个实例注册 2 个进程级兜底监听；adds-removes 持续变大 = 清理没跑（泄漏）
+            listenersOwn: diag().listenerAdds - diag().listenerRemoves,
+            listenersTotal: process.listenerCount('unhandledRejection'),
+            menuEventsFetch: (() => {
+              const w = globalThis[FETCH_WATCH];
+              return w ? { hits: w.hits, lastAt: w.lastAt, samples: w.samples.slice(-2) } : null;
+            })(),
+            // 本进程当前到宠物端口还开着的客户端 socket 数（长轮询每条占一个）。>1 说明本进程
+            // 里同时停着不止一条长轮询 —— 那就是"点击被别人读走"的来源。
+            outboundSockets: (() => {
+              try {
+                const hs = typeof process._getActiveHandles === 'function' ? process._getActiveHandles() : [];
+                return hs.filter((h) => h && h.remotePort === port).length;
+              } catch { return -1; }
+            })(),
+            pollers: Array.from(diag().pollers).map((p) => ({ id: p.id, aborted: !!p.ac.signal.aborted })),
+          },
+        },
+      locked: !!pet.getLockHandle(),
+        lastPostAt: lastGuardPost,
+        lastAnim: lastAnimResult,
+        moodAnim: (() => {
+          const ps = pose.snapshot();
+          return {
+            phase: ps.phase,
+            code: ps.code,
+            since: ps.since,
+            enters: ps.enters,
+            loops: ps.loops,
+            lastClip: ps.lastClip,
+            lastAt: ps.lastAt,
+            error: ps.error,
+            deferred: ps.deferred,
+            lastForeignAt: ps.lastForeignAt,
+            watch: moodWatchDiag,
+            watchTimer: !!moodWatchTimer,
+            counts: moodDiagCounts,
+            lastTickError,
+            lastPetError: pet.getLastPetError(),
+            pose: ps.pose,
+            lastPoseFail: ps.lastPoseFail,
+            actionBusyFor: Math.max(0, actionBusyUntil - nowMs()),
+            log: ps.log,
+            holdLocked: pet.isHoldLocked(),
+          };
+        })(),
+        mutter: {
+          nextAt: nextMutterAt,
+          hourly: Array.isArray(state.canteen.mutterLog)
+            ? state.canteen.mutterLog.filter((t) => nowMs() - Number(t) < 3_600_000).length
+            : 0,
+          lastAt: Number(state.canteen.lastMutterAt) || 0,
+          lastText: state.canteen.lastMutterText || '',
+          quiet: quietHourValue(new Date(nowMs()).getHours()),
+        },
+      },
+      petId: pet.getPetId(),
+      lastClick,
+      catalog: catalogView(),
+    };
+  };
+
+  ctx.effect(() =>
+    ctx.webServer.register({
+      kind: 'prefix',
+      path: ROUTE,
+      handler: async (req, res) => {
+        const url = new URL(req.url ?? '/', 'http://127.0.0.1');
+        const rest = url.pathname.slice(ROUTE.length) || '/';
+        try {
+          if (rest.startsWith('/pic/') && req.method === 'GET') {
+            const name = decodeURIComponent(rest.slice(5)).replace(/[^A-Za-z0-9._-]/g, '');
+            try {
+              const buf = await readFile(new URL('../assets/food/' + name, import.meta.url));
+              res.statusCode = 200;
+              res.setHeader('content-type', 'image/png');
+              res.setHeader('cache-control', 'no-cache');
+              return res.end(buf);
+            } catch {
+              return json(res, 404, { ok: false, error: 'not found' });
+            }
+          }
+          // 调试接口守卫：需要自定义头。浏览器跨站 POST 无法带自定义头（会触发预检且服务端不放行），
+          // 所以这既挡 CSRF，也不影响本地 curl / 测试脚本。
+          const DEV_PATHS = ['/grant', '/reset', '/clear', '/selftest', '/selftest/run', '/reload', '/mood/eval', '/mood/stop', '/mutter/eval', '/meal/token', '/meal/eval', '/backup/save', '/backup/restore'];
+          if (DEV_PATHS.includes(rest) && req.headers['x-dsh-games-dev'] !== '1') {
+            return json(res, 403, { ok: false, reason: 'dev-only' });
+          }
+          // 把磁盘上的存档重新读进内存（测试结束后用，避免内存里的测试数据覆盖真实存档）
+          if (rest === '/reload' && req.method === 'POST') {
+            state = loadState();
+            return json(res, 200, { ok: true, inventory: Object.keys(state.inventory || {}).length });
+          }
+          // 长轮询：菜单点击后立即返回，最迟 20 秒超时（前端会重新挂上）
+          if (rest === '/wait-open' && req.method === 'GET') {
+            const since = Number((req.url || '').split('since=')[1] || 0) || 0;
+            if (openAt && openAt !== since) return json(res, 200, { openAt, openPanel });
+            let finished = false;
+            let timer = null;
+            const finish = (v) => {
+              if (finished) return;
+              finished = true;
+              openWaiters.delete(finish);
+              if (timer) clearTimeout(timer);
+              json(res, 200, v);
+            };
+            timer = setTimeout(() => finish({ openAt: 0 }), 20000);
+            openWaiters.add(finish);
+            req.on('close', () => {
+              if (finished) return;
+              finished = true;
+              openWaiters.delete(finish);
+              clearTimeout(timer);
+            });
+            return;
+          }
+          // 拖拽这类宠物自身交互会绕过我们的锁、把姿态顶掉；前端在拖拽结束时打这里，
+          // 立刻把强制状态姿态重新按上去（最多 1 帧的视觉延迟）
+          if (rest === '/mood/resync' && req.method === 'POST') {
+            const r = await pose.resync();
+            if (r.skipped) return json(res, 200, { ok: true, skipped: true, phase: r.phase });
+            return json(res, 200, { ok: true, mood: moodView(nowMs()) });
+          }
+          // 强制状态下点击/菜单动作的回应：让宠物说一句（6 秒内不重复叨叨）
+          if (rest === '/mood/say' && req.method === 'POST') {
+            const body = await readJsonBody(req);
+            const kind = body && body.kind === 'menu' ? 'menu' : 'click';
+            try {
+              const r = await moodSay(kind);
+              return json(res, 200, r);
+            } catch (e) {
+              return json(res, 500, { ok: false, reason: 'server-error', detail: String(e && e.stack || e).slice(0, 400) });
+            }
+          }
+          // 前端自建右键菜单（强制状态下宠物本体点不动了）走这里
+          if (rest === '/menu/action' && req.method === 'POST') {
+            const body = await readJsonBody(req);
+            const label = body && typeof body.label === 'string' ? body.label : '';
+            const okLabel = ['🍅 番茄钟', '🐷 猪猪食堂', '🔔 勿扰：关', '🔕 勿扰：开', '🍖 猪猪食堂'].includes(label)
+              || label.includes('番茄钟') || label.includes('食堂') || label.includes('勿扰');
+            if (!okLabel) return json(res, 400, { ok: false, reason: 'bad-label' });
+            await handleLabel(label);
+            return json(res, 200, { ok: true, label });
+          }
+          // 存档版本备份：查看 / 立即备份 / 回滚
+          if (rest === '/backup/list' && req.method === 'GET') {
+            const list = listBackups().map((b) => ({
+              name: b.name,
+              at: b.at,
+              size: b.size,
+              ageMin: Math.round((Date.now() - b.at) / 60000),
+            }));
+            return json(res, 200, { ok: true, dir: BACKUP_DIR, keep: BACKUP_KEEP, list });
+          }
+          if (rest === '/backup/save' && req.method === 'POST') {
+            const body = await readJsonBody(req);
+            const name = backupNow((body && body.reason) || 'manual', true);
+            return json(res, 200, name ? { ok: true, name } : { ok: false, reason: 'no-state-file' });
+          }
+          if (rest === '/backup/restore' && req.method === 'POST') {
+            const body = await readJsonBody(req);
+            const want = body && typeof body.name === 'string' ? body.name.replace(/[^0-9A-Za-z._-]/g, '') : '';
+            if (!want) return json(res, 400, { ok: false, reason: 'bad-request' });
+            const src = join(BACKUP_DIR, want);
+            if (!existsSync(src)) return json(res, 404, { ok: false, reason: 'not-found' });
+            // 回滚前先把当前存档也留一份，避免回滚本身不可逆
+            backupNow('before-restore', true);
+            copyFileSync(src, STATE_FILE);
+            state = loadState();
+            persist();
+            await syncMenu(true);
+            return json(res, 200, { ok: true, restored: want, inventory: Object.keys(state.inventory || {}).length });
+          }
+          if (rest === '/state' && req.method === 'GET') return json(res, 200, snapshot());
+          // 纯函数探针：传入数值 + 上一次状态 + now，只返回判定结果，不碰存档
+          if (rest === '/mood/eval' && req.method === 'POST') {
+            const body = await readJsonBody(req);
+            if (!body) return json(res, 400, { ok: false, reason: 'bad-request' });
+            const ts = Number.isFinite(Number(body.now)) ? Number(body.now) : nowMs();
+            const mood = resolveMood(
+              { satiety: body.satiety, thirst: body.thirst },
+              body.prev && typeof body.prev === 'object' ? body.prev : null,
+              ts,
+            );
+            return json(res, 200, { ok: true, mood });
+          }
+          // 纯函数探针：碎碎念门禁（测试与手工排查用，不读写节流状态）
+          if (rest === '/mutter/eval' && req.method === 'POST') {
+            const body = await readJsonBody(req);
+            if (!body) return json(res, 400, { ok: false, reason: 'bad-request' });
+            const hour = Number.isFinite(Number(body.hour)) ? Number(body.hour) : new Date(nowMs()).getHours();
+            const gate = mutterGate({
+              moodCode: String(body.mood ?? ''),
+              phase: String(body.phase ?? 'idle'),
+              dnd: !!body.dnd,
+              panelOpen: !!body.panelOpen,
+              quiet: body.quiet !== undefined ? !!body.quiet : quietHourValue(hour),
+              recent: Math.max(0, Math.round(Number(body.recent) || 0)),
+            });
+            return json(res, 200, { ok: true, gate });
+          }
+          if (rest === '/start' && req.method === 'POST') {
+            // 专注/暂停中不重开（避免重置倒计时）；休息只是建议，允许直接开下一轮
+            if (P().phase === 'focus' || P().phase === 'paused') {
+              return json(res, 200, { ...snapshot(), ok: false, reason: 'busy' });
+            }
+            const body = await readJsonBody(req);
+            if (!body) return json(res, 400, { ok: false, reason: 'bad-request' });
+            // 读 body 是异步的：这期间另一个请求可能已经开了新的一轮，必须复查
+            if (P().phase === 'focus' || P().phase === 'paused') {
+              return json(res, 200, { ...snapshot(), ok: false, reason: 'busy' });
+            }
+            if (P().phase === 'break') await enterIdle();
+            const raw = Number(body.focusSec);
+            // 60s ~ 24h；非法值走设置里的值
+            const dur = Number.isFinite(raw) ? Math.min(86400, Math.max(60, Math.round(raw))) : undefined;
+            // 把用户选的时长记进设置，下次打开面板保持
+            if (dur) {
+              P().settings.focusSec = dur;
+              persist();
+            }
+            await startFocus(dur);
+            return json(res, 200, snapshot());
+          }
+          if (rest === '/pause' && req.method === 'POST') {
+            const s = P();
+            if (s.phase !== 'focus') return json(res, 200, { ...snapshot(), ok: false, reason: 'wrong-phase' });
+            if (s.phase === 'focus') {
+              s.pausedRemainMs = Math.max(0, s.endsAt - nowMs());
+              s.interrupts = (s.interrupts || 0) + 1;
+              s.pausedAt = nowMs();
+              if (s.pausedRemainMs <= 0) {
+                await finishFocus(true);
+                return json(res, 200, snapshot());
+              }
+              s.phase = 'paused';
+              s.endsAt = 0;
+              stopGuardLoop();
+              persist();
+              // 暂停就别继续占着宠物（否则它会僵在原地直到锁过期）
+              if (port) await pet.unlock(port);
+              await syncMenu(true);
+              if (port) await pet.say(port, '暂停了？那我等你', 3000);
+            }
+            return json(res, 200, snapshot());
+          }
+          if (rest === '/resume' && req.method === 'POST') {
+            const s = P();
+            if (s.phase !== 'paused') return json(res, 200, { ...snapshot(), ok: false, reason: 'wrong-phase' });
+            if (s.phase === 'paused') {
+              // A-1：暂停超过 2 小时不再允许继续（否则暂停几天再点继续也算完成一轮、照样发奖）
+              const PAUSED_MAX_MS = 2 * 60 * 60 * 1000;
+              if (s.pausedAt && nowMs() - s.pausedAt > PAUSED_MAX_MS) {
+                s.phase = 'idle';
+                s.endsAt = 0;
+                s.pausedAt = 0;
+                s.pausedRemainMs = 0;
+                s.pausedTotalMs = 0;
+                s.lastExpired = { at: nowMs(), reason: 'paused-too-long' };
+                persist();
+                await syncMenu(true);
+                if (port) await pet.say(port, '暂停太久了，这一轮算作废', 4000);
+                return json(res, 200, { ...snapshot(), ok: false, reason: 'paused-too-long' });
+              }
+              if (s.pausedAt) s.pausedTotalMs = (s.pausedTotalMs || 0) + Math.max(0, nowMs() - s.pausedAt);
+              s.pausedAt = 0;
+              s.phase = 'focus';
+              s.endsAt = nowMs() + s.pausedRemainMs;
+              persist();
+              await syncMenu(true);
+              startGuardLoop();
+              if (port) await pet.say(port, '继续吧', 3000);
+            }
+            return json(res, 200, snapshot());
+          }
+          if (rest === '/mood/stop' && req.method === 'POST') {
+          await pose.stop();   // /mood/stop 走引擎自己的收尾（BUG-52）
+          pose.moodAnim.enters = 0;
+          pose.moodAnim.loops = 0;
+return json(res, 200, { ok: true, phase: pose.moodAnim.phase, stopped: true });
+        }
+        if (rest === '/abandon' && req.method === 'POST') {
+            const s = P();
+            if (s.phase === 'focus' || s.phase === 'paused') await finishFocus(false);
+            else await enterIdle();
+            return json(res, 200, snapshot());
+          }
+          if (rest === '/feed' && req.method === 'POST') {
+            if (pendingFeed) return json(res, 200, { ...snapshot(), ok: false, reason: 'busy-eating', retryInMs: 2200 });
+            // 专注/休息中允许"快速投喂"：直接加数值、不播进食动画（否则会顶掉站岗并解掉锁）
+            const quickFeed = P().phase !== 'idle' || pose.isPosing();   // 姿态播放中走快速投喂，不抢姿态
+            pendingFeed = true;
+            try {
+            const body = await readJsonBody(req);
+            if (!body) return json(res, 400, { ok: false, reason: 'bad-request' });
+            const key = String(body.key ?? '');
+            const item = CATALOG[key];
+            if (!item) return json(res, 200, { ...snapshot(), ok: false, reason: 'unknown-item' });
+            if ((state.inventory[key] ?? 0) <= 0) return json(res, 200, { ...snapshot(), ok: false, reason: 'out-of-stock' });
+            if (body.dryRun) {
+              // 自测专用：只算"能喂多少"，不扣库存、不改数值、不驱动宠物（浏览器侧自测会用到）
+              const dryItem = CATALOG[key];
+              return json(res, 200, {
+                ...snapshot(),
+                ok: true,
+                dryRun: true,
+                applied: {
+                  food: dryItem.kind === 'snack' ? (dryItem.value ?? 30) : 3,
+                  drink: dryItem.kind === 'drink' ? (dryItem.value ?? 30) : 2,
+                },
+              });
+            }
+            const c = state.canteen;
+            // 好饱（full）状态允许喂食：用户已否决「好饱禁止喂食」，旧的 95 阈值不再拦零食
+            const fullNow = reconcileMood(c, nowMs(), { userAction: true }).code === 'full';   // N27：喂到很饱时不能被 30s 保持期误判 too-full
+            if (quickFeed) {
+              // 专注中：只结算数值与库存，不动宠物
+              if (item.kind === 'snack' && c.satiety >= FULL_GUARD && !fullNow) {
+                return json(res, 200, { ...snapshot(), ok: false, reason: 'too-full' });
+              }
+              if (item.kind === 'drink' && c.thirst >= FULL_GUARD) {
+                return json(res, 200, { ...snapshot(), ok: false, reason: 'too-full' });
+              }
+              state.inventory[key] = (state.inventory[key] ?? 0) - 1;
+              if (state.inventory[key] <= 0) delete state.inventory[key];
+              const qv = FEED_VALUE[item.rarity] ?? 22;
+              const qFood = item.kind === 'snack' ? qv : 2;
+              const qDrink = item.kind === 'drink' ? qv : 3;
+              state.feedCounts = state.feedCounts || {};
+              state.feedCounts[key] = (state.feedCounts[key] || 0) + 1;
+              const qBeforeSat = c.satiety;
+              const qBeforeThi = c.thirst;
+              c.satiety = Math.min(100, c.satiety + qFood);
+              c.thirst = Math.min(100, c.thirst + qDrink);
+              const qApplied = {
+                food: Math.round((c.satiety - qBeforeSat) * 10) / 10,
+                drink: Math.round((c.thirst - qBeforeThi) * 10) / 10,
+                overflow: Math.round(Math.max(0, qBeforeSat + qFood - 100) * 10) / 10,
+              };
+              reconcileMood(c, nowMs(), { userAction: true });   // N27：快速投喂同样立即生效
+              persist();
+              void syncMenu(true);
+              if (port) await pet.say(port, feedLineFor(item), 3000);
+              return json(res, 200, { ...snapshot(), ok: true, fed: key, quick: true, applied: qApplied });
+            }
+            if (item.kind === 'snack' && c.satiety >= FULL_GUARD && !fullNow) {
+              if (port) await pet.say(port, pick(CANTEEN_REFUSE), 3000);
+              return json(res, 200, { ...snapshot(), ok: false, reason: 'too-full' });
+            }
+            if (item.kind === 'drink' && c.thirst >= FULL_GUARD) {
+              if (port) await pet.say(port, pick(['喝不下了…', '先等一会儿再喝']), 3000);
+              return json(res, 200, { ...snapshot(), ok: false, reason: 'too-full' });
+            }
+
+            // 先扣库存（避免连点重复投喂），数值等它真的开口吃再涨
+            state.inventory[key] = (state.inventory[key] ?? 0) - 1;
+            if (state.inventory[key] <= 0) delete state.inventory[key];
+
+            const val = FEED_VALUE[item.rarity] ?? 18;
+            const gainFood = item.kind === 'snack' ? val : 3;
+            const gainDrink = item.kind === 'drink' ? val : 2;
+
+            const placeMode = PLACE_MODE_ENABLED && body.mode === 'place' && Number.isFinite(Number(body.x)) && Number.isFinite(Number(body.y));
+            const eatUrl = `http://127.0.0.1:${port}${PET_ROUTE}/thumb/${encodeURIComponent('鲨猪')}/${encodeURIComponent(GOBBLE_ANIM)}.webm?v=2`;
+
+            if (port) {
+              if (placeMode) {
+                // ① 只在小猪空闲时允许（站岗中不差遣它）
+                if (P().phase !== 'idle') {
+                  state.inventory[key] = (state.inventory[key] ?? 0) + 1;
+              persist(); // 退回库存
+                  return json(res, 200, { ...snapshot(), ok: false, reason: 'pet-busy' });
+                }
+                const tx = Math.max(0, Math.min(1, Number(body.x)));
+                // 中心对准食物：食物画在宠物图层下面，猪一站过去就把它挡住（符合"背身偷吃"的镜头）
+                const ty = Math.max(0.04, Math.min(0.96, Number(body.y)));
+                let sx = 0.5;
+                let sy = 0.5;
+                const hint = (body.from && Number.isFinite(Number(body.from.x)) && Number.isFinite(Number(body.from.y)))
+                  ? body.from
+                  : (lastPos && nowMs() - lastPos.at < 5000 ? lastPos : null);
+                if (hint) {
+                  sx = Math.max(0, Math.min(1, Number(hint.x)));
+                  sy = Math.max(0, Math.min(1, Number(hint.y)));
+                }
+                const dist = Math.hypot(tx - sx, ty - sy);
+                const dur = Math.round(Math.max(1500, Math.min(3600, 1100 + dist * 2200)));
+                // 赶路专用：裁掉了原片段开头 1.75 秒静止，避免人未走、位置先飘
+                const walkUrl = `http://127.0.0.1:${port}${PET_ROUTE}/thumb/${encodeURIComponent('鲨猪')}/${encodeURIComponent('移动-赶路')}.webm?v=1`;
+                // ② 冻结随机行为链：走路期间只有我们能动它
+                await pet.lock(port);
+                await new Promise((r) => setTimeout(r, 120));
+                // ③ 走路片段
+                await pet.fetch(port, '/anim', { body: { url: walkUrl }, lock: true });
+                await new Promise((r) => setTimeout(r, 90));
+                // ④ ease-out 采样（先快后慢，到位自然减速）
+                const steps = Math.max(10, Math.min(70, Math.round(dur / 40)));
+                let aborted = false;
+                for (let i = 1; i <= steps; i++) {
+                  const u = i / steps;
+                  const p = u * u * (3 - 2 * u); // smoothstep：先慢起步→加速→到位减速（ease-out 起步会像弹射）
+                  const r = await pet.fetch(port, '/position', {
+                    body: { x: sx + (tx - sx) * p, y: sy + (ty - sy) * p, mode: 'line', duration: 50 },
+                    lock: true,
+                  });
+                  if (r && r.ok === false) {
+                    // 锁被用户交互抢走：中止这次差遣，不硬拉
+                    aborted = true;
+                    break;
+                  }
+                  await new Promise((r2) => setTimeout(r2, 40));
+                }
+                if (aborted) {
+                  state.inventory[key] = (state.inventory[key] ?? 0) + 1;
+                  pet.unlock(port);
+                  return json(res, 200, { ...snapshot(), ok: false, reason: 'preempted' });
+                }
+              }
+              // 原地背身猛吃
+              markAction(7500, 'eat');   // 进食 4.2s + 舔嘴回味 2.6s + 余量：整段都不许抢
+              const eatRes = await pet.fetch(port, '/anim', { body: { url: eatUrl }, lock: true }); // 持锁期间必须带 lock
+              if (!eatRes || eatRes.ok === false) {
+                // 动画没播成：把库存还回去，别让玩家白丢一份（白盒 BUG-27）
+                state.inventory[key] = (state.inventory[key] ?? 0) + 1;
+                actionBusyUntil = 0;   // 别白压 7.5 秒动作窗口
+                await pet.unlock(port, { force: true });
+                return json(res, 200, { ...snapshot(), ok: false, reason: (eatRes && eatRes.reason) || 'anim-failed' });
+              }
+              // 等它转过身、真正开始吃，再让数值上涨
+              await new Promise((r) => setTimeout(r, 2200));
+            }
+
+            const mySeq = ++feedSeq;
+            // 吃完（约 10 秒后）主动切回待机，避免趴着的姿态被随机动作硬切
+            if (port) {
+              setTimeout(() => {
+                if (mySeq !== feedSeq) return;
+                if (P().phase !== 'idle') return;   // A-9：站岗在跑时别插回味动作
+                void (async () => {
+                  try {
+                    markAction(3300, 'aftertaste');
+                    // 喂食收尾动作：绕过「强制状态不许插动作」的闸门（否则被自己的 mood-locked 挡掉且不留痕）
+                    await pet.fetch(port, '/anim', { body: { url: pet.aftertasteUrl(port) }, lock: true });
+                  } catch { /* ignore */ }
+                })();
+              }, 8300);
+              setTimeout(() => {
+                if (mySeq !== feedSeq) return;
+                // A-9：喂完 12 秒内用户可能已经开了番茄钟——那时站岗正持锁，
+                // 这里绝不能 petUnlock + 待机，否则会打断站岗一次
+                if (P().phase !== 'idle') return;
+                void (async () => {
+                  await pet.unlock(port);
+                  await pet.fetch(port, '/anim', { body: { name: '待机' } });
+                })();
+              }, 11800);
+            }
+            state.feedCounts = state.feedCounts || {};
+            state.feedCounts[key] = (state.feedCounts[key] || 0) + 1;
+            const beforeSat = c.satiety;
+            const beforeThi = c.thirst;
+            c.satiety = Math.min(100, c.satiety + gainFood);
+            c.thirst = Math.min(100, c.thirst + gainDrink);
+            const applied = {
+              food: Math.round((c.satiety - beforeSat) * 10) / 10,
+              drink: Math.round((c.thirst - beforeThi) * 10) / 10,
+              overflow: Math.round(Math.max(0, beforeSat + gainFood - 100) * 10) / 10,
+            };
+            reconcileMood(c, nowMs(), { userAction: true });   // N27：喂食是用户动作，跳过保持期立即生效
+            persist();
+            void syncMenu(true);
+            // 等它真的开始咀嚼再说话（点击后约 3.2 秒）
+            if (port) setTimeout(() => void pet.say(port, pick(item.kind === 'snack' ? FEED_LINES_EAT : FEED_LINES_DRINK), 3000), 1000);
+            return json(res, 200, { ...snapshot(), ok: true, fed: item.key ?? key, applied });
+            } finally {
+              pendingFeed = false;
+            }
+          }
+          // 合成：3 份同种食材 → 1 份同类的更高稀有度
+          if (rest === '/exchange' && req.method === 'POST') {
+            const body = await readJsonBody(req);
+            if (!body) return json(res, 400, { ok: false, reason: 'bad-request' });
+            const key = String(body.key ?? '');
+            const item = CATALOG[key];
+            if (!item) return json(res, 200, { ...snapshot(), ok: false, reason: 'unknown-item' });
+            if ((state.inventory[key] ?? 0) < 3) return json(res, 200, { ...snapshot(), ok: false, reason: 'not-enough' });
+            const idx = RARITY_ORDER.indexOf(item.rarity);
+            const nextRarity = RARITY_ORDER[idx + 1];
+            if (!nextRarity) return json(res, 200, { ...snapshot(), ok: false, reason: 'max-rarity' });
+            let next = Object.keys(CATALOG).filter((k) => CATALOG[k].kind === item.kind && CATALOG[k].rarity === nextRarity && (state.inventory[k] ?? 0) < 99);
+            if (!next.length) return json(res, 200, { ...snapshot(), ok: false, reason: 'no-target' });
+            // 优先给还没解锁过的，提高"集齐"的确定性
+            const unowned = next.filter((k) => !(state.unlocked || {})[k]);
+            if (unowned.length) next = unowned;
+
+            state.inventory[key] -= 3;
+            if (state.inventory[key] <= 0) delete state.inventory[key];
+            const toKey = next[Math.floor(Math.random() * next.length)];
+            state.inventory[toKey] = Math.min(99, (state.inventory[toKey] ?? 0) + 1);
+            markUnlocked(state, toKey);
+            state.rewardHistory = [...(state.rewardHistory || []), { key: toKey, at: Date.now() }].slice(-12);
+            persist();
+            await syncMenu(true);
+            if (port) await pet.say(port, '我把 ' + CATALOG[toKey].emoji + ' ' + CATALOG[toKey].name, 4000);
+            return json(res, 200, { ...snapshot(), ok: true, got: { key: toKey, item: CATALOG[toKey] } });
+          }
+          // 撤销放弃：恢复剩余时间，不改默认时长
+          if (rest === '/undo' && req.method === 'POST') {
+            const body = await readJsonBody(req);
+            if (!body) return json(res, 400, { ok: false, reason: 'bad-request' });
+            const s = P();
+            const s0 = P();
+            // 只认服务端记下的"刚才放弃时还剩多少"：客户端传什么都不影响，也杜绝开 24h
+            const serverLeft = Number(s0.lastAbandonRemainMs) || 0;
+            if (serverLeft <= 0) return json(res, 200, { ...snapshot(), ok: false, reason: 'nothing-to-undo' });
+            const left = Math.max(1, Math.min(86400, Math.ceil(serverLeft / 1000)));   // N26：按真实剩余，不再抬到 60s
+            if (s.phase !== 'idle') return json(res, 200, { ...snapshot(), ok: false, reason: 'busy' });
+            const planned = Number(s.focusSec ?? s.settings.focusSec ?? 1500);
+            s.phase = 'focus';
+            s.endsAt = nowMs() + left * 1000;
+            s.roundStartedAt = nowMs() - Math.max(0, planned * 1000 - left * 1000);
+            s.pausedRemainMs = 0;
+            s.pausedTotalMs = 0;
+            s.interrupts = 0;
+            s.lastBeatMin = Math.ceil(left / 60);
+            s.lastAbandonRemainMs = 0;
+            persist();
+            await syncMenu(true);
+            if (port) startGuardLoop();
+            return json(res, 200, { ...snapshot(), ok: true, undone: true });
+          }
+          if (rest === '/skip' && req.method === 'POST') {
+            if (P().phase !== 'break') return json(res, 200, { ...snapshot(), ok: false, reason: 'wrong-phase' });
+            if (P().phase === 'break') await enterIdle();
+            return json(res, 200, snapshot());
+          }
+          if (rest === '/settings' && req.method === 'POST') {
+            const body = await readJsonBody(req);
+            if (!body) return json(res, 400, { ok: false, reason: 'bad-request' });
+            const s = P();
+            // 先把所有改动算进 patch，全部校验通过才写回（避免"报错了但已经改了"）
+            const patch = {};
+            const bad = [];
+            for (const k of ['quiet', 'dnd', 'sound', 'autoOpen', 'devUnlimitedWheel']) {
+              if (typeof body[k] === 'boolean') patch[k] = body[k];
+            }
+            if (Array.isArray(body.mealIssueAt)) {
+              const clean = [...new Set(body.mealIssueAt.map(hhmmOf).filter(Boolean))].sort().slice(0, 4);
+              if (clean.length) patch.mealIssueAt = clean;
+              else bad.push('mealIssueAt');
+            }
+            const RANGE = { focusSec: [60, 86400], shortBreakSec: [30, 3600], longBreakSec: [30, 7200], longEvery: [1, 12] };
+            for (const k of Object.keys(RANGE)) {
+              if (!(k in body)) continue;
+              const v = Math.round(Number(body[k]));
+              const [lo, hi] = RANGE[k];
+              if (Number.isFinite(v) && v >= lo && v <= hi) patch[k] = v;
+              else bad.push(k);
+            }
+            if (bad.length) return json(res, 200, { ...snapshot(), ok: false, reason: 'bad-settings', fields: bad });
+            Object.assign(s.settings, patch);
+            persist();
+            await syncMealTokens();   // 改了发放时间点：补发今天已过的新点位
+            await syncMenu(true);
+            return json(res, 200, snapshot());
+          }
+          // 开发用：直接给 n 张饭票（上限 2）。同时把今天已过的发放点记为已处理，避免 tick 又补
+          if (rest === '/meal/token' && req.method === 'POST') {
+            const body = await readJsonBody(req);
+            if (!body) return json(res, 400, { ok: false, reason: 'bad-request' });
+            const n = Math.round(Number(body.n));
+            if (!Number.isFinite(n) || n < 0) return json(res, 200, { ...snapshot(), ok: false, reason: 'bad-n' });
+            const c = state.canteen;
+            const now = new Date();
+            const nowMin = now.getHours() * 60 + now.getMinutes();
+            c.tokens = Math.min(MEAL_TOKEN_MAX, n);
+            c.issued = {
+              day: dayKey(now),
+              slots: normalizeIssueAt(P().settings.mealIssueAt).filter((p) => minutesOf(p) <= nowMin),
+            };
+            persist();
+            await syncMenu(true);
+            return json(res, 200, { ...snapshot(), ok: true, tokens: c.tokens });
+          }
+          // 纯函数探针：饭票发放计划（时间相关逻辑不依赖真实时钟）
+          if (rest === '/meal/eval' && req.method === 'POST') {
+            const body = await readJsonBody(req);
+            if (!body) return json(res, 400, { ok: false, reason: 'bad-request' });
+            const now = new Date();
+            const at = hhmmOf(body.at);
+            if (at) now.setHours(Number(at.slice(0, 2)), Number(at.slice(3)), 0, 0);
+            const plan = planMealIssue({
+              now,
+              settings: { mealIssueAt: body.issueAt },
+              tokens: body.tokens,
+              issued: body.issued,
+            });
+            return json(res, 200, { ok: true, plan });
+          }
+          if (rest === '/pos' && req.method === 'POST') {
+            try {
+              const b = JSON.parse((await readBody(req)) || '{}');
+              if (Number.isFinite(Number(b.x)) && Number.isFinite(Number(b.y))) {
+                lastPos = { x: Math.max(0, Math.min(1, Number(b.x))), y: Math.max(0, Math.min(1, Number(b.y))), at: nowMs() };
+              }
+            } catch {
+              /* ignore */
+            }
+            return json(res, 200, { ok: true });
+          }
+          if (rest === '/selftest/run' && req.method === 'POST') {
+            selftestAt = nowMs();
+            selftest = null;
+            return json(res, 200, { ok: true, selftestAt });
+          }
+          if (rest === '/selftest' && req.method === 'POST') {
+            try {
+              selftest = JSON.parse((await readBody(req)) || 'null');
+            } catch {
+              selftest = { error: 'bad-json' };
+            }
+            return json(res, 200, { ok: true });
+          }
+          // 开发用：直接发库存（生产可删）
+          // 饭点转盘：每转一次消耗 1 张饭票（devUnlimitedWheel 时不限次数、不扣票）
+          if (rest === '/meal' && req.method === 'POST') {
+            const c = state.canteen;
+            const unlimited = !!P().settings.devUnlimitedWheel;
+            const tokens = Math.max(0, Math.min(MEAL_TOKEN_MAX, Math.round(Number(c.tokens) || 0)));
+            if (!unlimited && tokens < 1) {
+              return json(res, 200, { ...snapshot(), ok: false, reason: 'no-token' });
+            }
+
+            const index = Math.floor(Math.random() * WHEEL.length);
+            let key = WHEEL[index];
+            if ((state.inventory[key] ?? 0) >= 99) {
+              const alt = WHEEL.find((k) => (state.inventory[k] ?? 0) < 99);
+              if (alt) key = alt;
+            }
+            const item = CATALOG[key];
+            if (!item) return json(res, 200, { ...snapshot(), ok: false, reason: 'empty-pool' });
+
+            state.inventory[key] = Math.min(99, (state.inventory[key] ?? 0) + 1);
+            markUnlocked(state, key);
+            state.rewardHistory = [...(state.rewardHistory || []), { key, at: Date.now() }].slice(-12);
+            if (!unlimited) c.tokens = Math.max(0, tokens - 1);   // 成功拿到食材才扣票
+
+            // 领到就是领到：不再"饿了就当场吃掉"（用户反馈转盘抽到却被自动吃掉，容易误以为丢东西）
+            // 想吃就去食堂手动喂，数值变化也更可控
+            const ate = false;
+            const applied = null;
+            reconcileMood(c, nowMs());
+            persist();
+            await syncMenu(true);
+            if (port) await pet.say(port, '领到 ' + item.emoji + ' ' + item.name + '，收进仓库啦', 4000);
+            return json(res, 200, { ...snapshot(), ok: true, index, got: { key, item }, ate, applied });
+          }
+
+          // 开发用：清空库存
+          if (rest === '/clear' && req.method === 'POST') {
+            backupNow('before-clear', true);   // 清空/重置前强制留一份
+            state.inventory = {};
+            persist();
+            await syncMenu(true);
+            return json(res, 200, snapshot());
+          }          if (rest === '/grant' && req.method === 'POST') {
+            const body = await readJsonBody(req);
+            if (!body) return json(res, 400, { ok: false, reason: 'bad-request' });
+            const key = String(body.key ?? '');
+            const n = Math.max(1, Math.min(20, Math.round(Number(body.n) || 1)));
+            if (!CATALOG[key]) return json(res, 200, { ok: false, reason: 'unknown-item' });
+            state.inventory[key] = Math.min(99, (state.inventory[key] ?? 0) + n);
+            markUnlocked(state, key);
+            if (Number.isFinite(Number(body.satiety))) state.canteen.satiety = Math.max(0, Math.min(100, Number(body.satiety)));
+            if (Number.isFinite(Number(body.thirst))) state.canteen.thirst = Math.max(0, Math.min(100, Number(body.thirst)));
+            reconcileMood(state.canteen, nowMs());
+            persist();
+            await syncMenu(true);
+            return json(res, 200, snapshot());
+          }          if (rest === '/reset' && req.method === 'POST') {
+            backupNow('before-reset', true);   // 清空/重置前强制留一份
+            state = defaultState();
+            // 开发重置给干净状态：今天已过的发放点先记为已处理，避免 tick 立刻补票（测试才可复现）
+            {
+              const now = new Date();
+              const nowMin = now.getHours() * 60 + now.getMinutes();
+              state.canteen.issued = {
+                day: dayKey(now),
+                slots: normalizeIssueAt(state.pomodoro.settings.mealIssueAt).filter((p) => minutesOf(p) <= nowMin),
+              };
+            }
+            reconcileMood(state.canteen, nowMs());
+            persist();
+            await syncMenu(true);
+            return json(res, 200, snapshot());
+          }
+          return json(res, 404, { ok: false, error: 'not found' });
+        } catch (err) {
+          // 请求体坏了属于客户端错误：返回 400，且不回显堆栈
+          const msg = String((err && err.message) || err);
+          const bad = /JSON|Unexpected|Unexpected end/i.test(msg);
+          return json(res, bad ? 400 : 500, { ok: false, reason: bad ? 'bad-request' : 'server-error' });
+        }
+      },
+    }),
+  );
+
+  void syncMenu(true);
+  void syncMealTokens();   // 启动补发：离线期间已过的发放点
+  // 热重载/重启后若仍在专注，自动恢复站岗
+  if (P().phase === 'focus') startGuardLoop();
+  // 插件重载后，上一次实例的锁可能还挂在宠物上（TTL 60s）：启动时强制释放一次，否则第一次
+  // pet.moodAnim 会拿到 lock-required，姿态按不上去
+  void (async () => {
+    try {
+      await pet.fetch(port, '/lock/release', { body: { lockId: '', force: true } });
+      pet.setLockHandle(null);
+    } catch (e) { moodWatchDiag = Object.assign({}, moodWatchDiag || {}, { err: String((e && e.message) || e) }); }
+  })();
+  // 进程级兜底：单次异步异常不该让整个 DSH 挂掉（我们踩过 ReferenceError 直接 fatal load failure）
+  const onAsyncError = (tag) => (e) => {
+    lastTickError = { at: Date.now(), message: tag + ': ' + String((e && e.message) || e) };
+    console.warn('[sharkpig-games] ' + tag + ' 已捕获（不中断宿主）：', e);
+  };
+  const onRejection = onAsyncError('unhandledRejection');
+  const onUncaught = onAsyncError('uncaughtException');
+  process.on('unhandledRejection', onRejection);
+  process.on('uncaughtException', onUncaught);
+  diag().listenerAdds += 2;
+  // 曾经的 `ctx.on('dispose')` 从不触发（实测 ctxDisposes 恒为 0，而 effectCleanups 每轮 +1），
+  // 于是这里的姿态定时器清理与 process 监听移除全部没跑过 → 每次热重载泄漏 2 个监听。
+  // 收尾统一挪到下面 ctx.effect 的清理函数里（那是唯一真正会被调用的 dispose 路径）。
+
+  // 单实例仲裁已上收到 lib/lifecycle.js（SPEC-C1）：构造 Lifecycle 时自动 supersede 旧实例，
+  // 这里不再维护 __spgInst / __spgSelfId / __spgSaveToken / __spgInstToken 任何全局令牌。
+  const amActive = alive;
+  const iAmActive = alive;
+
+  void pet.discover(port);
+
+  let tickBusy = false;
+  let tickStartAt = 0;
+  ticking = setInterval(() => {
+    // 已不是活动实例（被新实例取代）：静默停机，绝不改状态、绝不写盘（N32）
+    if (!amActive()) { try { clearInterval(ticking); } catch { /* ignore */ } return; }
+    // 看门狗：上一拍卡死（宠物端无响应）超过 8s 就强制放行，避免整个插件停摆
+    if (tickBusy && Date.now() - tickStartAt > 8000) {
+      console.warn('[sharkpig-games] tick 超时，强制复位');
+      tickBusy = false;
+    }
+    if (tickBusy) return;
+    tickBusy = true;
+    tickStartAt = Date.now();
+    tick()
+      .catch((e) => {
+            lastTickError = { at: Date.now(), message: String((e && e.message) || e) };
+            console.warn('[sharkpig-games] tick 失败：', e);
+          })
+      .finally(() => {
+        tickBusy = false;
+      });
+  }, 1000);
+  if (typeof ticking.unref === 'function') ticking.unref();
+
+  // 周期性强制重注册：菜单被其它工具覆盖时能自愈
+  menuTimer = setInterval(async () => {
+    if (!port) return;
+    try {
+      const r = await fetch(`http://127.0.0.1:${port}${PET_ROUTE}/state`, { cache: 'no-store', signal: AbortSignal.timeout(3000) });
+      if (!r.ok) return;
+      const j = await r.json();
+      const items = j?.sections?.menu?.data?.items ?? [];
+      const mine = items.filter((it) => it?.owner === OWNER).map((it) => it.label);
+      const want = menuLabels();
+      // 只要"实际菜单"和"应有的"不是同一组就重注册。
+      // 原来只判"缺项"，所以文案过期（dnd 已是 false 但菜单还写「勿扰：开」）永远不自愈。
+      const sameSet = want.length === mine.length && want.every((w) => mine.includes(w));
+      if (!sameSet) await syncMenu(true);
+    } catch {
+      /* ignore */
+    }
+  }, MENU_REFRESH_MS);
+  if (typeof menuTimer.unref === 'function') menuTimer.unref();
+
+  pollAbort = new AbortController();
+  void pollClicks(pollAbort);
+
+  ctx.effect(() => () => {
+    diag().effectCleanups++;
+    const wasCurrent = life.isCurrent();
+    life.close('effect-dispose');
+    pet.setHoldLocked(false);
+    if (port) void pet.unlock(port);   // 只放自己那把（白盒 BUG-22：force 会踢掉别的持有者）
+    if (ticking) clearInterval(ticking);
+    if (menuTimer) clearInterval(menuTimer);
+    stopGuardLoop();
+    pollAbort?.abort();
+    // 以下是原来挂在「从不触发的 ctx.on('dispose')」里的清理，现在归到这里（唯一会跑的路径）
+    pose.dispose();
+    diag().listenerRemoves += 2;
+    process.removeListener('unhandledRejection', onRejection);
+    process.removeListener('uncaughtException', onUncaught);
+    if (wasCurrent) flush();   // 只有仍在位的实例做收尾落盘，旧实例不许把过期状态盖回去
+  });
+}

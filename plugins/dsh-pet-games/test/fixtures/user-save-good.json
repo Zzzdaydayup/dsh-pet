@@ -1,0 +1,158 @@
+{
+  "version": 2,
+  "pomodoro": {
+    "phase": "idle",
+    "endsAt": 0,
+    "pausedRemainMs": 0,
+    "roundStartedAt": 1795616040033,
+    "roundsToday": 0,
+    "roundsTotal": 0,
+    "focusSec": 120,
+    "lastBeatMin": 2,
+    "settings": {
+      "focusSec": 120,
+      "shortBreakSec": 300,
+      "longBreakSec": 900,
+      "longEvery": 4,
+      "mealIssueAt": [
+        "12:00",
+        "17:30"
+      ],
+      "quiet": true,
+      "sound": false,
+      "dnd": false,
+      "autoOpen": true,
+      "devUnlimitedWheel": false
+    },
+    "dayKey": "2026-11-26",
+    "lastTickAt": 1795625154392,
+    "lastAbandonRemainMs": 116994,
+    "pausedTotalMs": 0,
+    "interrupts": 0,
+    "pausedAt": 0,
+    "lastExpired": {
+      "at": 1795095786232,
+      "focusSec": 60
+    }
+  },
+  "inventory": {
+    "snack.corn": 99,
+    "snack.jianbing": 5,
+    "snack.noodle": 4,
+    "snack.chips": 6,
+    "snack.rice": 3,
+    "snack.hotpot": 5,
+    "drink.water": 4,
+    "drink.tea": 4,
+    "drink.mangopomelo": 6,
+    "drink.chagee": 8,
+    "drink.luckin": 3
+  },
+  "unlocked": {
+    "drink.water": 1795021260620,
+    "snack.corn": 1795021323509,
+    "snack.jianbing": 1795021336860,
+    "snack.chips": 1795021350190,
+    "drink.mangopomelo": 1795150610433,
+    "snack.noodle": 1795266915987,
+    "snack.rice": 1795266915996,
+    "snack.chicken": 1795266915999,
+    "snack.hotpot": 1795266916003,
+    "drink.tea": 1795266916011,
+    "drink.chagee": 1795266916018,
+    "drink.luckin": 1795266916021
+  },
+  "pity": 0,
+  "achievedAll": 1795266916021,
+  "rewardHistory": [
+    {
+      "key": "drink.mangopomelo",
+      "at": 1795272994035
+    },
+    {
+      "key": "snack.jianbing",
+      "at": 1795273173046
+    },
+    {
+      "key": "snack.chips",
+      "at": 1795273178386
+    },
+    {
+      "key": "drink.water",
+      "at": 1795273261465
+    },
+    {
+      "key": "snack.noodle",
+      "at": 1795273425006
+    },
+    {
+      "key": "snack.noodle",
+      "at": 1795329274364
+    },
+    {
+      "key": "snack.hotpot",
+      "at": 1795329282050
+    },
+    {
+      "key": "drink.mangopomelo",
+      "at": 1795329285863
+    },
+    {
+      "key": "drink.chagee",
+      "at": 1795528831334
+    },
+    {
+      "key": "drink.chagee",
+      "at": 1795528853631
+    },
+    {
+      "key": "drink.chagee",
+      "at": 1795529204426
+    },
+    {
+      "key": "drink.mangopomelo",
+      "at": 1795529208353
+    }
+  ],
+  "dayStats": {},
+  "streak": {
+    "days": 5,
+    "last": "2026-11-16"
+  },
+  "milestones": [],
+  "focusTotalSec": 0,
+  "lastReward": null,
+  "canteen": {
+    "satiety": 73.26386666666666,
+    "thirst": 56.26386666666667,
+    "lastDecayAt": 1795625154392,
+    "mood": {
+      "code": "ok",
+      "sinceAt": 1795619092751
+    },
+    "tokens": 2,
+    "issued": {
+      "day": "2026-11-26",
+      "slots": []
+    },
+    "lastClaimAt": 1795329285863,
+    "lastBegDrink": 1795618812528,
+    "lastBegFood": 1795618346189,
+    "mealNotice": {
+      "day": "2026-11-22",
+      "slot": "dinner",
+      "stage": "late"
+    }
+  },
+  "starterGranted": true,
+  "lastSeenDay": "2026-11-26",
+  "feedCounts": {
+    "snack.corn": 116,
+    "drink.mangopomelo": 2,
+    "snack.noodle": 3,
+    "snack.hotpot": 2,
+    "snack.chips": 1,
+    "snack.rice": 2,
+    "snack.chicken": 4
+  }
+}

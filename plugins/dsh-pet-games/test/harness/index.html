@@ -1,0 +1,301 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+<meta charset="utf-8">
+<title>harness</title>
+<style>
+  html, body { margin: 0; height: 100%; background: #2b2118; font-family: "Microsoft YaHei UI", sans-serif; }
+  /* 假的宠物根节点：客户端会读它的 getBoundingClientRect */
+  .dsh-pet-root { position: fixed; left: 620px; top: 420px; width: 120px; height: 120px; background: #4a3a2c; }
+  .dsh-pet-video { width: 120px; height: 120px; }
+  .dsh-pet-hit { position: absolute; inset: 0; }
+  #results { position: fixed; left: 8px; top: 8px; right: 8px; max-height: 40vh; overflow: auto;
+    margin: 0; padding: 10px; background: #fff; color: #111; font: 11px/1.5 Consolas, monospace; white-space: pre-wrap; z-index: 999999; }
+</style>
+</head>
+<body>
+<div class="dsh-pet-root"><video class="dsh-pet-video"></video><div class="dsh-pet-hit"></div></div>
+<div id="mount"></div>
+<pre id="results">running…</pre>
+
+<script src="react.js"></script>
+<script src="react-dom.js"></script>
+<script>
+  const _cerr = console.error.bind(console);
+  console.error = (...a) => { window.__errors.push('[console] ' + a.map((x) => (x && x.stack) ? x.stack : String(x)).join(' ')); _cerr(...a); };
+  const _cwarn = console.warn.bind(console);
+  console.warn = (...a) => { window.__errors.push('[warn] ' + a.map(String).join(' ')); _cwarn(...a); };
+  window.__calls = [];
+  window.__errors = [];
+  window.addEventListener('error', (e) => window.__errors.push('[error] ' + String(e.message || e.error)));
+  window.addEventListener('unhandledrejection', (e) => window.__errors.push('[reject] ' + String(e.reason)));
+
+  const CATALOG = {
+    'snack.corn':        { kind: 'snack', name: '水果玉米', rarity: 'rare',      emoji: '🌽', rarityLabel: '稀有', value: 30 },
+    'snack.jianbing':    { kind: 'snack', name: '酱香饼',   rarity: 'epic',      emoji: '🥞', rarityLabel: '史诗', value: 38 },
+    'snack.noodle':      { kind: 'snack', name: '方便面',   rarity: 'common',    emoji: '🍜', rarityLabel: '普通', value: 22 },
+    'snack.chips':       { kind: 'snack', name: '薯片',     rarity: 'rare',      emoji: '🍟', rarityLabel: '稀有', value: 30 },
+    'snack.rice':        { kind: 'snack', name: '油饭',     rarity: 'legendary', emoji: '🍚', rarityLabel: '传说', value: 48 },
+    'snack.chicken':     { kind: 'snack', name: '椒麻鸡',   rarity: 'legendary', emoji: '🍗', rarityLabel: '传说', value: 48 },
+    'snack.hotpot':      { kind: 'snack', name: '火锅',     rarity: 'legendary', emoji: '🍲', rarityLabel: '传说', value: 48 },
+    'drink.water':       { kind: 'drink', name: '矿泉水',   rarity: 'common',    emoji: '💧', rarityLabel: '普通', value: 22 },
+    'drink.tea':         { kind: 'drink', name: '东方树叶', rarity: 'epic',      emoji: '🍵', rarityLabel: '史诗', value: 38 },
+    'drink.mangopomelo': { kind: 'drink', name: '杨枝甘露', rarity: 'rare',      emoji: '🥭', rarityLabel: '稀有', value: 30 },
+    'drink.chagee':      { kind: 'drink', name: '霸王茶姬', rarity: 'epic',      emoji: '🧋', rarityLabel: '史诗', value: 38 },
+    'drink.luckin':      { kind: 'drink', name: '瑞幸',     rarity: 'common',    emoji: '☕', rarityLabel: '普通', value: 22 },
+  };
+  const WHEEL = ['snack.corn','snack.noodle','drink.water','snack.chips','drink.mangopomelo','snack.jianbing','drink.tea','snack.hotpot'];
+
+  function __nextNoon() {
+    var d = new Date();
+    d.setHours(12, 0, 0, 0);
+    if (d.getTime() <= Date.now()) d.setDate(d.getDate() + 1);
+    return d.getTime();
+  }
+  window.__mkState = (over) => Object.assign({
+    ok: true, phase: 'idle', endsAt: 0, remainMs: 0, totalMs: 1500000,
+    roundsToday: 2, focusTotalSec: 3000, focusSec: 1500,
+    settings: { focusSec: 1500, shortBreakSec: 300, longBreakSec: 900, longEvery: 4, lockPet: true },
+    inventory: Object.fromEntries(Object.keys(CATALOG).map((k, i) => [k, (i % 3) + 1])),
+    openAt: 0, openPanel: 'pomodoro',
+    canteen: {
+      satiety: 72, thirst: 48, lastDecayAt: Date.now(),
+      decayMin: { satiety: 15, thirst: 15 }, begBelow: 35, fullGuard: 95, hungerShift: 0,
+      meal: { tokens: 0, max: 2, nextAt: __nextNoon(), issueAt: ['12:00', '17:30'], wheel: WHEEL },
+    },
+    selftestAt: 0, lastPos: { x: 0.6, y: 0.5, at: Date.now() },
+    selftest: null, debug: { lock: null, lastPostAt: 0, lastAnim: null },
+    petId: 'p1', lastClick: null, catalog: CATALOG,
+  }, over || {});
+
+  window.__state = window.__mkState();
+  const resp = (obj) => Promise.resolve({ ok: true, json: () => Promise.resolve(obj) });
+
+  window.fetch = (url, opts) => {
+    const method = (opts && opts.method) || 'GET';
+    let body = null;
+    try { body = opts && opts.body ? JSON.parse(opts.body) : null; } catch { body = opts && opts.body; }
+    window.__calls.push({ url: String(url), method, body });
+
+    if (String(url).endsWith('/state')) {
+      if (window.__failState) return Promise.reject(new Error('offline'));
+      return resp(window.__state);
+    }
+
+    if (String(url).endsWith('/feed')) {
+      if (window.__failFeed) {
+        return resp(Object.assign(window.__mkState({ openAt: window.__state.openAt }), { ok: false, reason: 'too-full' }));
+      }
+      const key = body && body.key;
+      const st = window.__mkState({ openAt: 0 });
+      if (key && st.inventory[key]) st.inventory[key] -= 1;
+      window.__state = st;
+      return resp(Object.assign({ ok: true }, st));
+    }
+    if (String(url).endsWith('/meal')) {
+      const st = window.__mkState({ openAt: window.__state.openAt });
+      const prevMeal = (window.__state.canteen && window.__state.canteen.meal) || {};
+      st.canteen.meal.tokens = Math.max(0, (Number(prevMeal.tokens) || 0) - 1);
+      st.canteen.meal.nextAt = Number(prevMeal.nextAt) || __nextNoon();
+      st.canteen.satiety = 90;
+      st.inventory['drink.tea'] = (st.inventory['drink.tea'] || 0) + 1;
+      window.__state = st;
+      return resp(Object.assign({ ok: true, index: 5, got: { key: 'snack.jianbing', item: CATALOG['snack.jianbing'] } }, st));
+    }
+    if (String(url).endsWith('/exchange')) {
+      const st = window.__mkState({ openAt: window.__state.openAt });
+      st.inventory['snack.jianbing'] = (st.inventory['snack.jianbing'] || 0) + 1;
+      window.__state = st;
+      return resp(Object.assign({ ok: true, got: { key: 'snack.jianbing', item: CATALOG['snack.jianbing'] } }, st));
+    }
+    if (String(url).endsWith('/start')) return resp(Object.assign({ ok: true }, window.__mkState({ phase: 'focus' })));
+    return resp({ ok: true });
+  };
+
+  window.__ModuleLoader__ = { load: ({ id, factory }) => { window.__factory = factory; } };
+</script>
+
+<script src="client.js"></script>
+<script src="test.js"></script>
+<script>
+/* 本轮三个客户端修复（BUGFIX-TASKS：B 的客户端部分 / C / D）的补充断言。
+   test.js 跑完会把 document.title 定成 DONE/FAILED，这里监听 title 变化后接着跑；
+   结果按同样的 PASS/FAIL 行格式追加进 #results，run.ps1 照常统计（断言数 106 → 111）。 */
+(function () {
+  var out = [];
+  var baseText = '';
+  // 每出一条断言就写回 #results：虚拟时间预算万一在收尾前到点，已跑出的断言也不会丢
+  function flush() {
+    try {
+      var el = document.getElementById('results');
+      if (el) el.textContent = baseText + '\n' + out.join('\n');
+    } catch (e) { /* ignore */ }
+  }
+  function pass(n, e) { out.push('PASS  ' + n + (e ? '  [' + e + ']' : '')); flush(); }
+  function fail(n, e) { out.push('FAIL  ' + n + (e ? '  [' + e + ']' : '')); flush(); }
+  function check(n, c, e) { (c ? pass : fail)(n, e); }
+  function wait(ms) { return new Promise(function (r) { setTimeout(r, ms); }); }
+  function one(sel) { return document.querySelector(sel); }
+  function all(sel) { return Array.prototype.slice.call(document.querySelectorAll(sel)); }
+  function text(el) { return el ? String(el.textContent || '') : '无'; }
+  function calls(path) { return window.__calls.filter(function (c) { return c.url.indexOf(path) >= 0; }); }
+  function click(el) {
+    if (!el) return false;
+    ['pointerdown', 'mousedown', 'mouseup', 'click'].forEach(function (type) {
+      el.dispatchEvent(new MouseEvent(type, { bubbles: true }));
+    });
+    return true;
+  }
+  function key(k, extra) {
+    window.dispatchEvent(new KeyboardEvent('keydown', Object.assign({ key: k, bubbles: true }, extra || {})));
+  }
+  function poke() {
+    var el = document.querySelector('.dsh-pet-root') || document.body;
+    try { el.dispatchEvent(new PointerEvent('pointerdown', { bubbles: true })); } catch (e) { /* ignore */ }
+  }
+  async function until(fn, timeout, step) {
+    var t0 = Date.now();
+    while (true) {
+      var v = fn();
+      if (v) return v;
+      if (Date.now() - t0 >= timeout) return fn();
+      await wait(step || 20);
+    }
+  }
+  function feedBtn(label) {
+    return all('.spg-actions .spg-btn').filter(function (b) { return text(b).indexOf(label) >= 0; })[0];
+  }
+
+  // 计数桩：记录每次 /state 请求的发起时刻（验证「面板打开瞬间强刷」和「收起时轮询间隔」）
+  var realFetch = window.fetch;
+  window.__pullLog = [];
+  window.fetch = function (url, opts) {
+    try { if (String(url).indexOf('/state') >= 0) window.__pullLog.push(Date.now()); } catch (e) { /* ignore */ }
+    return realFetch(url, opts);
+  };
+
+  async function phase2() {
+    // 清场：test.js 结束时面板是开着的
+    key('Escape');
+    await until(function () { return !one('.spg'); }, 600);
+
+    // ---------- 1) 面板收起时 800ms 档轮询 + 面板打开瞬间强刷 /state ----------
+    window.__state = window.__mkState({ openAt: 0, openPanel: 'pomodoro', phase: 'idle' });
+    // 关面板后测「下一次 /state 多久来」：改后 ~1s（800ms 档按 1s 的 interval 走），改前 ~3s
+    window.__pullLog.length = 0;
+    var tClose = Date.now();
+    var firstGap = await until(function () {
+      return window.__pullLog.length ? window.__pullLog[0] - tClose : 0;
+    }, 1300, 20);
+    // 此刻刚好落地一次轮询：下一拍在 ~1s 后，这时开面板不会被自然轮询误判成「立即刷新」
+    var base = window.__pullLog.length;
+    var t0 = Date.now();
+    key('p', { ctrlKey: true, altKey: true });   // 热键开面板：不走 poke 的即时拉取，能干净地测「打开瞬间」
+    var latency = -1;
+    for (var i = 0; i < 25 && latency < 0; i++) {
+      await wait(10);
+      if (window.__pullLog.length > base) latency = window.__pullLog[base] - t0;
+    }
+    var opened = !!one('.spg');
+    check('面板收起时轮询走 ≤800ms 档，且面板一打开立刻强刷 /state',
+      !!firstGap && firstGap > 0 && firstGap <= 1200 && opened && latency >= 0 && latency <= 250,
+      '收起后首次轮询 ' + firstGap + 'ms（改前 ~3000ms）；打开瞬间 latency=' + latency + 'ms 面板=' + opened);
+
+    // ---------- 2) 喂食成功 → 关闭详情回列表 ----------
+    key('Escape');
+    await until(function () { return !one('.spg'); }, 600);
+    window.__failFeed = false;
+    window.__state = window.__mkState({ openAt: Date.now() + 1000, openPanel: 'canteen', phase: 'idle' });
+    window.__state.inventory['snack.corn'] = 2;
+    poke();
+    await until(function () { return one('.spg') && one('.spg-sign'); }, 2000);
+    click(one('.spg-sign'));
+    await until(function () { return !!one('.spg-detail'); }, 900);
+    var fb = feedBtn('喂给它');
+    var feedBefore = calls('/feed').length;
+    if (fb) click(fb);
+    await until(function () { return !one('.spg-detail'); }, 1000);
+    check('喂食成功 → 立刻关闭详情回到列表',
+      !!fb && calls('/feed').length === feedBefore + 1 && !one('.spg-detail') && all('.spg-actions .spg-btn').length === 1,
+      'feed=' + (calls('/feed').length - feedBefore) + ' 详情=' + !!one('.spg-detail') + ' 按钮栏=' + all('.spg-actions .spg-btn').length + ' 木牌=' + all('.spg-sign').length);
+
+    // ---------- 3) 喂食失败 → 保持详情并显示原因 ----------
+    window.__failFeed = true;
+    click(one('.spg-sign'));
+    await until(function () { return !!one('.spg-detail'); }, 900);
+    var fb2 = feedBtn('喂给它');
+    var feedBefore2 = calls('/feed').length;
+    if (fb2) click(fb2);
+    await until(function () { return !!one('.spg-note'); }, 1000);
+    var noteTxt = text(one('.spg-note'));
+    check('喂食失败 → 保留详情并显示原因',
+      !!fb2 && calls('/feed').length === feedBefore2 + 1 && !!one('.spg-detail') && noteTxt.length > 0,
+      '详情=' + !!one('.spg-detail') + ' feed=' + (calls('/feed').length - feedBefore2) + ' 原因=' + noteTxt);
+    window.__failFeed = false;
+
+    // ---------- 4) 点「放桌上」：同一拍关面板 + 进入投放态 ----------
+    function placeCount() {
+      return calls('/feed').filter(function (c) { return c.body && c.body.mode === 'place'; }).length;
+    }
+    var pb = feedBtn('放桌上');
+    var placeBeforeClick = placeCount();
+    var syncPanel = null;
+    var syncHint = null;
+    if (pb) {
+      // React 18 的离散更新默认在微任务里提交；用 flushSync 强制同步提交，才能验证「同一拍」
+      var flushed = false;
+      try {
+        if (window.ReactDOM && window.ReactDOM.flushSync) {
+          window.ReactDOM.flushSync(function () { click(pb); });
+          flushed = true;
+        }
+      } catch (e) { /* 回退到普通点击 */ }
+      if (!flushed) click(pb);
+    }
+    syncPanel = !!one('.spg');
+    syncHint = !!one('.spg-placehint');
+    var syncFeed = placeCount() - placeBeforeClick;
+    await wait(80);   // 等投放态的 window 监听挂上（effect 在提交后跑）
+    var hintNow = one('.spg-placehint');
+    check('点「放桌上」同一拍关面板并进入投放态（which=null + placing）',
+      !!pb && syncPanel === false && syncHint === true && syncFeed === 0 && !!hintNow,
+      '同拍 面板=' + syncPanel + ' 提示=' + syncHint + ' 未发/feed=' + (syncFeed === 0) + '；80ms 后 面板=' + !!one('.spg') + ' 提示=' + !!hintNow + ' 文案=' + text(hintNow));
+
+    // ---------- 5) 投放态点桌面：真的发出一次 mode:'place' ----------
+    var placeCallsBefore = calls('/feed').filter(function (c) { return c.body && c.body.mode === 'place'; }).length;
+    document.body.dispatchEvent(new PointerEvent('pointerdown', { bubbles: true, clientX: 640, clientY: 300 }));
+    await until(function () {
+      return calls('/feed').filter(function (c) { return c.body && c.body.mode === 'place'; }).length > placeCallsBefore;
+    }, 1000);
+    var placeCalls = calls('/feed').filter(function (c) { return c.body && c.body.mode === 'place'; });
+    check('投放态点桌面 → 真的发出一次 mode:place（/feed）',
+      placeCalls.length === placeCallsBefore + 1,
+      'mode=place 次数=' + (placeCalls.length - placeCallsBefore) + ' body=' + JSON.stringify(placeCalls[placeCalls.length - 1] ? placeCalls[placeCalls.length - 1].body : null));
+  }
+
+  var started = false;
+  function begin() {
+    if (started) return;
+    started = true;
+    try {
+      var el = document.getElementById('results');
+      baseText = el ? String(el.textContent || '') : '';
+    } catch (e) { /* ignore */ }
+    phase2().catch(function (e) { fail('新增断言执行异常', String((e && e.message) || e)); });
+  }
+  var titleEl = document.querySelector('title');
+  if (titleEl && window.MutationObserver) {
+    new MutationObserver(function () {
+      if (document.title === 'DONE' || document.title === 'FAILED') begin();
+    }).observe(titleEl, { childList: true, characterData: true, subtree: true });
+  }
+  var poll = window.setInterval(function () {
+    if (document.title === 'DONE' || document.title === 'FAILED') {
+      window.clearInterval(poll);
+      begin();
+    }
+  }, 500);
+})();
+</script>
+</body>
+</html>
