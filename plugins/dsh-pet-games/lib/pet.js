@@ -143,8 +143,10 @@ export function createPetBridge({ life, log, now, settings, owner = '', onEventI
     return petFetch(port, '/lock/release', { body: { lockId: handle } });
   }
 
+  // ?v= 是缓存破除号：素材每重新生成一次就 +1，否则浏览器会一直用旧片段
+  // v10（2026-11-27）：昏迷三段从母片一次成型重做（去重影/灰边），详见 scripts/rekey-faint-from-master.ps1
   const animUrl = (port, name) =>
-    'http://127.0.0.1:' + port + PET_ROUTE + '/thumb/' + encodeURIComponent(MOOD_PET_NAME) + '/' + encodeURIComponent(name) + '.webm?v=9';   // 素材被重新生成过，换版本号强制浏览器重新取
+    'http://127.0.0.1:' + port + PET_ROUTE + '/thumb/' + encodeURIComponent(MOOD_PET_NAME) + '/' + encodeURIComponent(name) + '.webm?v=10';
 
   const animByName = async (port, name) => {
     // 不再自带 mood 闸门：姿态机自己也要用；其它调用方按需自行判断

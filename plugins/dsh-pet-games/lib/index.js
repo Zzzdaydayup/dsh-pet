@@ -71,6 +71,12 @@ function hashFile(p) {
  * deploy 的构建自证必然失败，只能靠重启 dsh web 才能通过 —— 那是把"重启"当创可贴。
  */
 const BUILD = { index: hashFile(SELF_FILE) };
+// 拆分后宿主逻辑还散在这几个模块里：它们同样必须能自证"线上跑的就是仓库这版"，
+// 否则会出现"pet.js 改了、部署没换、测试却全绿"这种事故。模块求值时算一次即可（加载语义）。
+const MODULE_FILES = ['lifecycle.js', 'mood.js', 'meal.js', 'save.js', 'pose.js', 'pet.js'];
+const MODULE_HASHES = Object.fromEntries(
+  MODULE_FILES.map((n) => [n, hashFile(join(dirname(SELF_FILE), n)).hash]),
+);
 let clientBuildCache = { at: -1, info: null };
 function clientBuild() {
   try {
@@ -83,7 +89,7 @@ function clientBuild() {
     return { hash: '', bytes: 0, at: 0 };
   }
 }
-const buildSnapshot = () => ({ index: BUILD.index, client: clientBuild() });
+const buildSnapshot = () => ({ index: BUILD.index, client: clientBuild(), modules: MODULE_HASHES });
 
 const OWNER = '🐷 鲨猪';
 

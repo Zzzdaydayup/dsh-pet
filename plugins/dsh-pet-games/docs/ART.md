@@ -60,3 +60,40 @@ powershell -File scripts/flatten-shadow.ps1 -Names 状态-昏迷-进入,状态-�
 - 内容框 335×193 与「好饱-循环」336×196 基本一致 → 躺姿的尺度是对的
 - 检查 alpha 必须用 **vp9 解码器 + rgba 原始帧**：`ffmpeg -c:v libvpx-vp9 -i x.webm -pix_fmt rgba -f rawvideo -`；用 PNG 导出看不到 alpha
 
+
+## 状态片段的一次成型管线（2026-11-27）
+
+「昏迷」三段曾经是三代有损做出来的，结果肉眼可见**红边 + 毛刺**：
+
+| 环节 | 之前 | 问题 |
+|---|---|---|
+| 切段 | `make-faint-clips.ps1`，scale 640×360 + **crf 32** | 还没有 alpha，但已经掉一代画质 |
+| 压阴影（可选） | `flatten-shadow.ps1`，再编码 **crf 30** | 又掉一代；二次 key 会把边缘压脏 |
+| 出 alpha | `add-alpha.ps1`，chromakey + **crf 30** | 最终只有 **66 kb/s**；alpha 平面被量化成阶梯；`chromakey` 把透明区 RGB 写成 **黑色**，4:2:0 色度一渗就是脏边 |
+
+实测证据（同一帧、5 倍放大）：旧片描边糊成"重影"，外圈有灰麻点；正常「待机」片段线条干净锐利。
+源片本身没问题（720p / 5455 kb/s）。
+
+**现行做法：从 720p 母片一次成型，只编码一次。**
+
+```powershell
+powershell -File scripts/rekey-faint-from-master.ps1            # 默认 crf 18，约 110 KB/4s
+powershell -File scripts/rekey-faint-from-master.ps1 -Crf 22    # 想更小
+```
+
+滤镜链（顺序不能换）：
+
+```
+scale=640:360:flags=lanczos,
+chromakey=0x00FF00:0.28:0.04,        # 抠绿，blend 保持很小以免出现宽 soft band
+despill=type=green:mix=1:expand=0.2, # 去绿：压掉半透明过渡像素里的绿色成分
+format=yuva420p
+```
+
+- 编码：`libvpx-vp9 -crf 18 -auto-alt-ref 0`；**不要**再降 crf，alpha 平面比颜色更容易被量化坏。
+- 素材换版后必须把 `lib/pet.js` 里 `animUrl` 的 `?v=` 加 1，否则浏览器继续用缓存（当前 `v=10`）。
+- 改完跑 `test/run.ps1`：强制状态/循环节奏那几条会验证新片段能正常播。
+
+**废弃**（保留作历史参考，不要再用来生成新素材）：
+`make-faint-clips.ps1`、`flatten-shadow.ps1`、`add-alpha.ps1`
+![昏迷片段边缘：左=旧（重影+灰麻边） 右=新（一次成型）](faint-edge-before-after.png)
