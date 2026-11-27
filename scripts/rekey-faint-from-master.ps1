@@ -1,4 +1,6 @@
-﻿param(
+﻿# 【已废弃 2026-11-27】它依赖 faint-10s-v2.mp4（11-25 另生成的「安静睡觉」版）——那段画风偏软、
+#   描边发虚，且看不出晕倒，已决定放弃。改用 scripts\rekey-faint-from-kit.ps1（11-22 星星晕倒原片）。
+param(
   [string]$In = 'D:\pet\来料\faint-10s-v2.mp4',
   [string]$Dir = "$env:USERPROFILE\.dsh\dsh-pet\pet\鲨猪-animation",
   [double]$EnterFrom = 0.0,
