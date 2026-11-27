@@ -163,6 +163,20 @@ if (-not $NoReload) {
     Write-Host ("  线上 hash: index=" + $bIndex + " client=" + $bClient) -ForegroundColor DarkGray
     Write-Host ("  仓库 hash: index=" + $localHash['index.js'] + " client=" + $localHash['client.js']) -ForegroundColor DarkGray
   }
+  # ── 门禁 2c：拆分出去的宿主模块也必须一致（否则"改了 pet.js 却没换上去"查不出来）──
+  $modBad = @()
+  if ($alive -and $body.debug -and $body.debug.build -and $body.debug.build.modules) {
+    foreach ($prop in $body.debug.build.modules.PSObject.Properties) {
+      $localWant = $localHash[$prop.Name]
+      if ($localWant -and $prop.Value -ne $localWant) { $modBad += ($prop.Name + " live=" + $prop.Value + " repo=" + $localWant) }
+    }
+  } else {
+    $modBad += '线上没有 debug.build.modules（老版本？）'
+  }
+  if ($modBad.Count -gt 0) {
+    foreach ($m in $modBad) { Write-Host ("  ✗ 模块不一致：" + $m) -ForegroundColor Red }
+    $sameBuild = $false
+  }
   if (-not $reloadOk -or -not $alive -or -not $sameBuild) {
     Write-Host "  ✗ 部署后校验失败，自动回滚" -ForegroundColor Red
     if (-not $alive) { Write-Host "    原因：重载后 /state 不可达" -ForegroundColor Red }

@@ -1,4 +1,5 @@
-﻿param(
+﻿# 【已废弃 2026-11-27】chromakey crf 30 无 despill，会产出红边/毛刺（透明区 RGB 被写成黑色，色度渗出）；改用 scripts\rekey-faint-from-master.ps1
+param(
   [string]$Dir = "$env:USERPROFILE\.dsh\dsh-pet\pet\鲨猪-animation",
   [string[]]$Names = @('状态-昏迷-进入','状态-昏迷-循环','状态-昏迷-退出')
 )

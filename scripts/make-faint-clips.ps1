@@ -1,4 +1,5 @@
-﻿param(
+﻿# 【已废弃 2026-11-27】用 crf 32 切段且不出 alpha，成品会掉画质；改用 scripts\rekey-faint-from-master.ps1
+param(
   [Parameter(Mandatory = $true)][string]$In,
   [int]$Version = 7,
   [double]$EnterFrom = 0.0,

@@ -1,4 +1,5 @@
-﻿param(
+﻿# 【已废弃 2026-11-27】二次 key + 再编码会再掉一代画质；改用 scripts\rekey-faint-from-master.ps1
+param(
   [string]$Dir = "$env:USERPROFILE\.dsh\dsh-pet\pet\鲨猪-animation",
   [string[]]$Names = @('状态-昏迷-进入','状态-昏迷-循环','状态-昏迷-退出'),
   [string]$OutDir = 'D:\pet\来料\keyed'
